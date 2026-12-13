@@ -4,7 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       topic_id:
-        description: "Optional topic ID (leave blank for General)"
+        description: "Target topic ID (default 3 = github release; blank = General)"
+        required: false
+        default: "3"
+        type: string
+      pin_message:
+        description: "Auto-pin posted guide in the target topic"
+        required: false
+        default: true
+        type: boolean
+      delete_message_id:
+        description: "Optional old bot message_id to delete before posting"
         required: false
         default: ""
         type: string
@@ -17,6 +27,8 @@ jobs:
     uses: fossrevive/.github/.github/workflows/telegram-post-guide.yml@main
     with:
       topic_id: ${{ inputs.topic_id }}
+      pin_message: ${{ inputs.pin_message }}
+      delete_message_id: ${{ inputs.delete_message_id }}
     secrets:
       TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
       TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
