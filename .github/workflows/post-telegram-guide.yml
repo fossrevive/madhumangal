@@ -1,0 +1,23 @@
+name: Post Telegram Pinned Guide
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic_id:
+        description: "Optional topic ID (leave blank for General)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  post-guide:
+    uses: fossrevive/.github/.github/workflows/telegram-post-guide.yml@main
+    with:
+      topic_id: ${{ inputs.topic_id }}
+    secrets:
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      TG_OWNER_CHAT_ID: ${{ secrets.TG_OWNER_CHAT_ID }}

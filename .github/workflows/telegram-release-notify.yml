@@ -1,0 +1,22 @@
+name: Telegram Release Notify
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    uses: fossrevive/.github/.github/workflows/telegram-release-broadcast.yml@main
+    with:
+      repo_slug: ${{ github.repository }}
+      tag_name: ${{ github.event.release.tag_name }}
+      release_url: ${{ github.event.release.html_url }}
+      topic_id: "3"
+      upload_apks: false
+    secrets:
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      TG_OWNER_CHAT_ID: ${{ secrets.TG_OWNER_CHAT_ID }}
