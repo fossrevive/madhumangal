@@ -11,6 +11,7 @@ Modular, plug-and-play Android personal memory & proactive autopilot (`INTERRUPT
 - **Lean Chat:** Keep `agy` chat replies short (`<= 8` lines: `STATE:` + crisp verdict/delta + file links + `P: Gate`). Zero pasted code/diffs; skip tables unless requested.
 - **Response Offload:** Write heavy Breadcrumb/Approval tables, multi-expert audits, or handoffs to `.shared/responses/<YYYYMMDD_HHMMSS>_<slug>.md` (keep newest `30`) and update `.shared/responses/LATEST_SYNC.md`.
 - **New Branch / Thread Sync:** Load `.agents/skills/branch-sync/SKILL.md` (`LATEST_SYNC.md` / `python tools/sync_brief.py`) instead of re-explaining project history.
+- **Mediator, Telegram & FS Guardrails:** See [docs/MEDIATOR_SYNC_AND_FLOWS.md](docs/MEDIATOR_SYNC_AND_FLOWS.md), `.agents/skills/telegram-ops-notify/SKILL.md`, and `tools/safe_fs_mcp/README.md`.
 
 ## Environment & Test Rules
 - Always set `ANDROID_HOME` (`%LOCALAPPDATA%\Android\Sdk` on Windows) and pass `-q --no-daemon` to Gradle.

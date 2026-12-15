@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "mode": "safe_write",
+  "profile": "desktop_personal",
+  "allowed_roots": [
+    "C:\\Users\\saura\\Documents\\Projects\\transcribe"
+  ],
+  "code_repo_roots": [
+    "C:\\Users\\saura\\Documents\\Projects\\transcribe"
+  ],
+  "max_read_bytes": 262144,
+  "max_write_bytes": 2097152
+}

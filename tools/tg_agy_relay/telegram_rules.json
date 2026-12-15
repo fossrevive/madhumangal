@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "omit_redundant_timestamps": true,
+  "max_chars": 3600,
+  "convert_markdown_tables": true,
+  "use_expandable_blockquote": true,
+  "expandable_min_lines": 5,
+  "expandable_min_chars": 420,
+  "max_file_mb": 20,
+  "max_bundle_mb": 50,
+  "max_buffered_items": 50,
+  "ist_offset_minutes": 330,
+  "min_free_ram_gb": 4.0,
+  "trim_low_value_patterns": [
+    "^##\\[(?:group|endgroup|command|debug)\\].*$",
+    "^>\\s*Task\\s+:[^\\s]+\\s+(?:UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)\\s*$",
+    "^Download(?:ing)?\\s+https?://\\S+.*$",
+    "^[-=─━*]{5,}\\s*$",
+    "^(?:Generated|Updated|Timestamp|Built at|Report time)\\s*:\\s*\\d{4}-\\d{2}-\\d{2}.*$",
+    "^\\[\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2}|\\s*IST|\\s*UTC)?\\]\\s*$"
+  ],
+  "filename_sanitizer": {
+    "max_length": 96,
+    "replace_char": "_",
+    "strip_hidden_dot_prefix": true,
+    "fallback_name": "attachment.bin"
+  }
+}
