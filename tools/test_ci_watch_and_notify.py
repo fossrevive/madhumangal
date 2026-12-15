@@ -320,6 +320,54 @@ class CiWatchAndNotifyTests(unittest.TestCase):
                     self.assertEqual(len(sent_messages), 1)
                     self.assertIn(conclusion.upper(), sent_messages[0])
 
+    def test_watch_and_notify_handles_404_release_on_companion_repo(self) -> None:
+        import urllib.error
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            shared = tmp_path / ".shared"
+            shared.mkdir()
+            (shared / "notify.env").write_text(
+                "AG_TG_BOT_TOKEN=12345:secret_tg_token\nAG_TG_CHAT_ID=99999\n",
+                encoding="utf-8",
+            )
+            sent_messages: list[str] = []
+
+            def fake_get_json(url: str, token: str = "") -> dict:
+                if "/actions/runs?" in url:
+                    return {
+                        "workflow_runs": [
+                            {
+                                "id": 888,
+                                "status": "completed",
+                                "conclusion": "success",
+                                "html_url": "https://github.com/fossrevive/madhu-qr/actions/runs/888",
+                            }
+                        ]
+                    }
+                if "/releases/tags/dev-latest" in url:
+                    raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with (
+                patch.object(mod, "github_get_json", side_effect=fake_get_json),
+                patch.object(mod, "send_telegram_message", side_effect=lambda _t, _c, text: sent_messages.append(text) or {"ok": True}),
+            ):
+                rc = mod.watch_and_notify(
+                    repo="fossrevive/madhu-qr",
+                    sha="72dda39da9ec67",
+                    poll_sec=1,
+                    timeout_sec=10,
+                    once=False,
+                    dry_run=False,
+                    repo_root=tmp_path,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(sent_messages), 1)
+            self.assertIn("SUCCESS", sent_messages[0])
+            self.assertNotIn("Missing APKs", sent_messages[0])
+
 
 if __name__ == "__main__":
     unittest.main()

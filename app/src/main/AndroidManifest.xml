@@ -26,6 +26,39 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" tools:ignore="ScopedStorage" />
 
+    <queries>
+        <intent>
+            <action android:name="dev.madhu.action.DISCOVER_PLUGIN" />
+        </intent>
+        <intent>
+            <action android:name="dev.madhu.action.SCAN_SCREEN_QR" />
+        </intent>
+        <intent>
+            <action android:name="dev.madhu.action.BIND_VOICE_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="dev.madhu.action.TOGGLES_CONSOLE" />
+        </intent>
+        <intent>
+            <action android:name="dev.madhu.action.INSPECT_DB" />
+        </intent>
+        <package android:name="io.github.fossrevive.qr" />
+        <package android:name="io.github.fossrevive.qr.beta" />
+        <package android:name="io.github.fossrevive.qr.dev" />
+        <package android:name="io.github.fossrevive.stt" />
+        <package android:name="io.github.fossrevive.stt.beta" />
+        <package android:name="io.github.fossrevive.stt.dev" />
+        <package android:name="io.github.fossrevive.assistant" />
+        <package android:name="io.github.fossrevive.assistant.beta" />
+        <package android:name="io.github.fossrevive.assistant.dev" />
+        <package android:name="io.github.fossrevive.toggles" />
+        <package android:name="io.github.fossrevive.toggles.beta" />
+        <package android:name="io.github.fossrevive.toggles.dev" />
+        <package android:name="io.github.fossrevive.dbviewer" />
+        <package android:name="io.github.fossrevive.dbviewer.beta" />
+        <package android:name="io.github.fossrevive.dbviewer.dev" />
+    </queries>
+
     <application
         android:name=".MadhumangalApplication"
         android:allowBackup="true"
