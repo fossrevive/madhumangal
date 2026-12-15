@@ -31,7 +31,7 @@ from ci_watch_and_notify import (  # noqa: E402
 )
 
 DEFAULT_REPOS = (
-    "Saurabhkumargoel/madhumangal",
+    "fossrevive/madhumangal",
     "Saurabhkumargoel/tg-group-manager",
 )
 DEFAULT_MAX_ATTEMPTS = 2
@@ -314,7 +314,7 @@ def run_cycle(args: argparse.Namespace) -> dict[str, str]:
         state_path = repo_root / ".shared" / "ci_autofix_state.json"
         state = load_state(state_path)
         repo_dirs = {
-            "Saurabhkumargoel/madhumangal": repo_root,
+            "fossrevive/madhumangal": repo_root,
             "Saurabhkumargoel/tg-group-manager": resolve_tg_repo_root(repo_root, args.tg_repo_root),
         }
         results: dict[str, str] = {}

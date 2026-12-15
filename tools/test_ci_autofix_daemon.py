@@ -32,7 +32,7 @@ class CiAutofixDaemonTests(unittest.TestCase):
     def test_retry_cap_halts_and_notifies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            state = {"attempts": {"Saurabhkumargoel/madhumangal@abc1234def": 2}, "notified_green": []}
+            state = {"attempts": {"fossrevive/madhumangal@abc1234def": 2}, "notified_green": []}
             run_payload = {"id": 99, "status": "completed", "conclusion": "failure", "head_sha": "abc1234def"}
 
             with (
@@ -41,7 +41,7 @@ class CiAutofixDaemonTests(unittest.TestCase):
                 mock.patch.object(daemon, "invoke_agy") as mock_agy,
             ):
                 res = daemon.process_repo(
-                    "Saurabhkumargoel/madhumangal",
+                    "fossrevive/madhumangal",
                     tmp_path,
                     "ghp_secret",
                     "tg_secret",
@@ -71,7 +71,7 @@ class CiAutofixDaemonTests(unittest.TestCase):
                 mock.patch.object(daemon, "git_commit_and_push", return_value=True),
             ):
                 res = daemon.process_repo(
-                    "Saurabhkumargoel/madhumangal",
+                    "fossrevive/madhumangal",
                     tmp_path,
                     "gh_tok",
                     "tg_tok",
@@ -83,7 +83,7 @@ class CiAutofixDaemonTests(unittest.TestCase):
                 )
 
             self.assertEqual(res, "pushed:deadbee")
-            self.assertEqual(state["attempts"]["Saurabhkumargoel/madhumangal@deadbeef123"], 1)
+            self.assertEqual(state["attempts"]["fossrevive/madhumangal@deadbeef123"], 1)
             mock_agy.assert_called_once()
             self.assertIn("ERROR: lint failed", mock_agy.call_args[0][1])
 
@@ -162,7 +162,7 @@ class CiAutofixDaemonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             args = daemon.parse_args(
-                ["--repo-root", str(tmp_path), "--repos", "Saurabhkumargoel/madhumangal", "--once"]
+                ["--repo-root", str(tmp_path), "--repos", "fossrevive/madhumangal", "--once"]
             )
             http_err = urllib.error.HTTPError(
                 "https://pipelinesghubeus23.actions.githubusercontent.com/logs?sig=1",
@@ -180,7 +180,7 @@ class CiAutofixDaemonTests(unittest.TestCase):
                 res = daemon.run_cycle(args)
             self.assertEqual(
                 res,
-                {"Saurabhkumargoel/madhumangal": "error:HTTPError:403:pipelinesghubeus23.actions.githubusercontent.com"},
+                {"fossrevive/madhumangal": "error:HTTPError:403:pipelinesghubeus23.actions.githubusercontent.com"},
             )
 
 
