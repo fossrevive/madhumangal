@@ -27,7 +27,7 @@ from telegram_format import (  # noqa: E402
     truncate_html,
 )
 
-DEFAULT_REPO = "Saurabhkumargoel/madhumangal"
+DEFAULT_REPO = "fossrevive/madhumangal"
 TARGET_APKS = ("madhumangal-dev-arm64-v8a.apk", "madhumangal-dev-universal.apk")
 
 
@@ -202,7 +202,7 @@ def format_success_message(repo: str, sha: str, run: dict[str, Any], release: di
             missing_apks.append(name)
 
     sections = []
-    if missing_apks:
+    if missing_apks and (repo.endswith("/madhumangal") or bool(assets)):
         sections.append("<b>Missing APKs:</b> " + ", ".join(missing_apks))
 
     return format_status_card(
@@ -323,7 +323,13 @@ def watch_and_notify(
             if status == "completed":
                 if conclusion == "success":
                     release_url = f"https://api.github.com/repos/{repo}/releases/tags/dev-latest"
-                    release = github_get_json(release_url, gh_token)
+                    try:
+                        release = github_get_json(release_url, gh_token)
+                    except urllib.error.HTTPError as exc:
+                        if exc.code == 404:
+                            release = {}
+                        else:
+                            raise
                     msg = format_success_message(repo, sha, run, release)
                 else:
                     jobs, log_excerpt = fetch_failure_details(repo, int(run["id"]), gh_token)
