@@ -1,144 +1,24 @@
 ---
 name: android-verify
-description: Runs unit tests, debug APK build, cross-platform disk verification of .shared/Madhumangal_v*.apk, and static quality gates across all Kotlin and build files.
+description: Runs static gates, F-Droid compliance checks, Android unit tests, and debug APK verification.
 ---
-# Android Build, Artifact & Static Gate Verification (`android-verify`)
+# Android Build & Gate Verification (`android-verify`)
 
-Execute this verification suite before any branch commit or push.
+Run relevant gates before any commit or push (for Tier-0/1 script/doc changes, static + Python tests suffice):
 
-## 1. Gradle Unit Tests & Debug APK Build
-```bash
-./gradlew testDebugUnitTest && ./gradlew assembleDebug
-```
-
-## 2. Cross-Platform APK Verification
-### Bash / WSL / Linux / macOS
-```bash
-LATEST_APK="$(ls -1t .shared/Madhumangal_v*.apk 2>/dev/null | head -n 1)"
-test -n "$LATEST_APK" && test -s "$LATEST_APK" && ls -lh "$LATEST_APK"
-```
-
-### Windows PowerShell
+1. **Static & Compliance Gates (Fast, always run):**
 ```powershell
-$apk = Get-Item .shared\Madhumangal_v*.apk | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $apk -or $apk.Length -le 0) { throw "Missing or empty APK in .shared/" }
-$apk | Format-Table Name, Length, LastWriteTime -AutoSize
+python tools/check_static_gates.py
+python tools/check_fdroid_compliance.py
 ```
-
-## 3. Static Gate Ratchet Script (Git Bash / WSL / Linux / macOS)
-Enforces `<= 400 lines` strictly on **100% of `.kt` files** across `:app`, `:core:*`, and `:plugins:*` with zero allowlist and zero warnings.
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-FAIL=0
-
-echo "[1/7] Checking Kotlin file size ratchet (<= 400 lines on 100% of .kt files)..."
-ALL_KT=$(find . -path "*/src/*" -name "*.kt" -not -path "*/build/*" 2>/dev/null || true)
-while IFS= read -r file; do
-  [ -z "$file" ] && continue
-  lines=$(wc -l < "$file")
-  if [ "$lines" -gt 400 ]; then
-    echo "FAIL (>400 lines): $file ($lines lines)"
-    FAIL=1
-  fi
-done <<< "$ALL_KT"
-
-echo "[2/7] Checking zero runBlocking in src/main..."
-MAIN_KT=$(find . -path "*/src/main/*" -name "*.kt" -not -path "*/build/*" 2>/dev/null || true)
-if [ -n "$MAIN_KT" ] && echo "$MAIN_KT" | xargs grep -Hn "runBlocking" 2>/dev/null; then
-  echo "FAIL: runBlocking found in src/main"
-  FAIL=1
-fi
-
-echo "[3/7] Checking zero fallbackToDestructiveMigration..."
-if [ -n "$ALL_KT" ] && echo "$ALL_KT" | xargs grep -Hn "fallbackToDestructiveMigration" 2>/dev/null; then
-  echo "FAIL: fallbackToDestructiveMigration found"
-  FAIL=1
-fi
-
-echo "[4/7] Checking zero retired gemini-1.5-flash..."
-if [ -n "$ALL_KT" ] && echo "$ALL_KT" | xargs grep -Hn "gemini-1\.5-flash" 2>/dev/null; then
-  echo "FAIL: gemini-1.5-flash found"
-  FAIL=1
-fi
-
-echo "[5/7] Checking zero '?key=' API key query params..."
-if [ -n "$ALL_KT" ] && echo "$ALL_KT" | xargs grep -Hn "?key=" 2>/dev/null; then
-  echo "FAIL: '?key=' query parameter found"
-  FAIL=1
-fi
-
-echo "[6/7] Checking zero legacy GoodEcho / com.echo identifiers..."
-BUILD_AND_MANIFEST=$(find . \( -path "*/src/*" -o -name "*.gradle.kts" \) -not -path "*/build/*" 2>/dev/null || true)
-if [ -n "$BUILD_AND_MANIFEST" ] && echo "$BUILD_AND_MANIFEST" | xargs grep -HnE "GoodEcho|com\.echo" 2>/dev/null; then
-  echo "FAIL: Legacy GoodEcho or com.echo reference found"
-  FAIL=1
-fi
-
-echo "[7/7] Checking zero hardcoded 'Madhu' / 'मधु' wake literals in plugins/voice-interrupter/src/main..."
-if [ -d "plugins/voice-interrupter/src/main" ] && grep -rniE "(^|[^a-zA-Z])madhu([^a-zA-Z]|$)|मधु" plugins/voice-interrupter/src/main; then
-  echo "FAIL: Hardcoded 'Madhu' or 'मधु' wake literal found in plugins/voice-interrupter/src/main"
-  FAIL=1
-fi
-
-if [ "$FAIL" -ne 0 ]; then
-  echo "STATIC GATES FAILED"
-  exit 1
-fi
-echo "ALL STATIC GATES PASSED"
-```
-
-## 4. Static Gate Ratchet Script (Windows PowerShell)
+2. **Python Tooling Tests (When editing `tools/`):**
 ```powershell
-$ErrorActionPreference = "Stop"
-$fail = 0
-Write-Host "[1/7] Checking Kotlin file size ratchet (<= 400 lines on 100% of .kt files)..."
-$allKt = Get-ChildItem -Recurse -Filter *.kt | Where-Object { $_.FullName -match '\\src\\' -and $_.FullName -notmatch '\\build\\' }
-foreach ($f in $allKt) {
-    $lines = [System.IO.File]::ReadAllLines($f.FullName).Length
-    if ($lines -gt 400) {
-        Write-Host "FAIL (>400 lines): $($f.FullName) ($lines lines)"; $fail = 1
-    }
-}
-
-$mainKt = $allKt | Where-Object { $_.FullName -match '\\src\\main\\' }
-Write-Host "[2/7] Checking zero runBlocking in src/main..."
-$m = $mainKt | Select-String -Pattern '\brunBlocking\b'
-if ($m) { $m | Format-Table Path, LineNumber, Line; $fail = 1 }
-
-Write-Host "[3/7] Checking zero fallbackToDestructiveMigration..."
-$m = $allKt | Select-String -Pattern 'fallbackToDestructiveMigration'
-if ($m) { $m | Format-Table Path, LineNumber, Line; $fail = 1 }
-
-Write-Host "[4/7] Checking zero retired gemini-1.5-flash..."
-$m = $allKt | Select-String -Pattern 'gemini-1\.5-flash'
-if ($m) { $m | Format-Table Path, LineNumber, Line; $fail = 1 }
-
-Write-Host "[5/7] Checking zero '?key=' API key query params..."
-$m = $allKt | Select-String -SimpleMatch '?key='
-if ($m) { $m | Format-Table Path, LineNumber, Line; $fail = 1 }
-
-Write-Host "[6/7] Checking zero legacy GoodEcho / com.echo identifiers..."
-$scope = @($allKt) + @(Get-ChildItem -Recurse -Include *.gradle.kts, AndroidManifest.xml | Where-Object { $_.FullName -notmatch '\\build\\' })
-$m = $scope | Select-String -Pattern 'GoodEcho|com\.echo'
-if ($m) { $m | Format-Table Path, LineNumber, Line; $fail = 1 }
-
-Write-Host "[7/7] Checking zero hardcoded 'Madhu' / 'मधु' wake literals in plugins/voice-interrupter/src/main..."
-if (Test-Path "plugins/voice-interrupter/src/main") {
-    $m = Get-ChildItem -Recurse plugins/voice-interrupter/src/main -Filter *.kt | Select-String -Pattern '(?<![a-zA-Z])madhu(?![a-zA-Z])|मधु'
-    if ($m) { $m | Format-Table Path, LineNumber, Line; $fail = 1 }
-}
-
-if ($fail -ne 0) { throw "STATIC GATES FAILED" }
-Write-Host "ALL STATIC GATES PASSED"
+python -m unittest discover -s tools -p "test_*.py"
 ```
-
-## 5. Optional Desktop Completion Notifier (`tools/notify_build.py`)
-Strictly runs on the developer workstation after verification succeeds (never bundled into Android APKs). Configure opt-in channels in `.shared/notify.env` using `tools/notify.env.example`.
-
+3. **Android Unit Tests & Debug APK (Tier-2 / Kotlin changes):**
 ```powershell
-python tools/notify_build.py --phase "Phase 3" --branch (git rev-parse --abbrev-ref HEAD) --commit (git rev-parse --short HEAD) --tests "100% green" --apk $apk.Name --status "GREEN"
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+.\gradlew.bat testNormalDebugUnitTest assembleNormalDebug -q --no-daemon
+Get-ChildItem app\build\outputs\apk\normal\debug\*.apk | Select-Object Name, Length, LastWriteTime
 ```
-
+*(Requires initialized `libs/madhu-contract` submodule: `git submodule update --init --recursive`.)*
