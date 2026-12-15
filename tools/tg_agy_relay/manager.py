@@ -130,19 +130,14 @@ class RelayManager:
         if session["state"] == STATE_BUFFERING:
             return self._ingest_buffered_message(chat_id, msg, session)
         if session["state"] == STATE_STAGED:
-            return RelayResponse(
-                handled=True,
-                ok=False,
-                action="already_staged",
-                reply_to_message_id=msg_id,
-                html_text=format_relay_card(
-                    "⚠️",
-                    "Buffer Already Staged",
-                    summary=f"Session <code>{esc(session['session_id'])}</code> is already staged.",
-                    next_action="Send /agygo to submit or /agycancel to discard and start fresh.",
-                    rules=self.rules,
-                ),
+            msg_html = format_relay_card(
+                "⚠️",
+                "Buffer Already Staged",
+                summary=f"Session <code>{esc(session['session_id'])}</code> is already staged.",
+                next_action="Send /agygo to submit or /agycancel to discard and start fresh.",
+                rules=self.rules,
             )
+            return RelayResponse(True, False, "already_staged", msg_html, msg_id)
         return RelayResponse(handled=False, ok=True, action="idle_passthrough")
 
     def _dispatch_command(self, chat_id: str, cmd: str, args: list[str], msg_id: int | None) -> RelayResponse:
@@ -179,21 +174,15 @@ class RelayManager:
         project_key, project_dir = self._resolve_project(proj_arg)
         rec = self.store.open_buffer(chat_id, project_key, project_dir, effort)
         guard_mode = self.get_guard_policy()["mode"]
-        return RelayResponse(
-            handled=True,
-            ok=True,
-            action="ready",
-            reply_to_message_id=msg_id,
-            data=rec,
-            html_text=format_relay_card(
-                "🟢",
-                "AGY Buffer Ready",
-                fields=[("Session", rec["session_id"]), ("Project", project_key), ("Effort", effort), ("Guard", guard_mode)],
-                summary="Send messages, replies, or files in order. Nothing executes until `/agygo`.",
-                next_action="Send /agyset to stage or /agygo when ready.",
-                rules=self.rules,
-            ),
+        card = format_relay_card(
+            "🟢",
+            "AGY Buffer Ready",
+            fields=[("Session", rec["session_id"]), ("Project", project_key), ("Effort", effort), ("Guard", guard_mode)],
+            summary="Send messages, replies, or files in order. Nothing executes until `/agygo`.",
+            next_action="Send /agyset to stage or /agygo when ready.",
+            rules=self.rules,
         )
+        return RelayResponse(True, True, "ready", card, msg_id, rec)
 
     def _ingest_buffered_message(self, chat_id: str, msg: dict[str, Any], session: dict[str, Any]) -> RelayResponse:
         msg_id = msg.get("message_id")
@@ -232,35 +221,20 @@ class RelayManager:
                 notes.append(f"quote@{reply_ctx['timestamp_ist']}")
             note_txt = f" ({', '.join(notes)})" if notes else ""
             return RelayResponse(
-                handled=True,
-                ok=True,
-                action="buffered",
-                reply_to_message_id=msg_id,
-                data={"count": len(updated["items"]), "attachments": len(updated["attachments"])},
-                html_text=f"📥 <b>Buffered #{len(updated['items'])}</b>{esc(note_txt)} • <code>{esc(updated['session_id'])}</code>",
+                True, True, "buffered",
+                f"📥 <b>Buffered #{len(updated['items'])}</b>{esc(note_txt)} • <code>{esc(updated['session_id'])}</code>",
+                msg_id, {"count": len(updated["items"]), "attachments": len(updated["attachments"])},
             )
         except BufferError as exc:
-            return RelayResponse(
-                handled=True,
-                ok=False,
-                action="buffer_rejected",
-                reply_to_message_id=msg_id,
-                html_text=format_relay_card("❌", "Attachment / Buffer Rejected", summary=str(exc), rules=self.rules),
-            )
+            err_html = format_relay_card("❌", "Attachment / Buffer Rejected", summary=str(exc), rules=self.rules)
+            return RelayResponse(True, False, "buffer_rejected", err_html, msg_id)
 
     def _stage_internal(self, chat_id: str) -> dict[str, Any]:
         return self.store.stage_session(chat_id, self.rules, guard_mode=self.get_guard_policy()["mode"])
 
     def _cmd_set(self, chat_id: str, msg_id: int | None) -> RelayResponse:
         staged = self._stage_internal(chat_id)
-        return RelayResponse(
-            handled=True,
-            ok=True,
-            action="staged",
-            reply_to_message_id=msg_id,
-            data=staged,
-            html_text=format_staged_card_html(staged, self.rules),
-        )
+        return RelayResponse(True, True, "staged", format_staged_card_html(staged, self.rules), msg_id, staged)
 
     def _cmd_go(self, chat_id: str, args: list[str], msg_id: int | None) -> RelayResponse:
         if not self.store.acquire_submit_lock(chat_id):
@@ -315,52 +289,27 @@ class RelayManager:
 
     def _cmd_cancel(self, chat_id: str, msg_id: int | None) -> RelayResponse:
         prev_state, info = self.store.cancel_session(chat_id)
-        return RelayResponse(
-            handled=True,
-            ok=True,
-            action="cancelled",
-            reply_to_message_id=msg_id,
-            html_text=format_relay_card(
-                "🛑",
-                "AGY Buffer Cancelled",
-                fields=[("Previous State", prev_state), ("Archived", info or "none")],
-                summary="Buffer reset to IDLE (staged files archived safely, never deleted).",
-                rules=self.rules,
-            ),
+        card = format_relay_card(
+            "🛑", "AGY Buffer Cancelled", fields=[("Previous State", prev_state), ("Archived", info or "none")],
+            summary="Buffer reset to IDLE (staged files archived safely, never deleted).", rules=self.rules,
         )
+        return RelayResponse(True, True, "cancelled", card, msg_id)
 
     def _cmd_status(self, chat_id: str, msg_id: int | None) -> RelayResponse:
         rec = self.store.get_session(chat_id)
         guard_mode = self.get_guard_policy()["mode"]
         ram_gb = self.ram_checker()
-        return RelayResponse(
-            handled=True,
-            ok=True,
-            action="status",
-            reply_to_message_id=msg_id,
-            data={"state": rec["state"], "guard_mode": guard_mode, "free_ram_gb": ram_gb},
-            html_text=format_status_card_html(
-                rec,
-                guard_mode=guard_mode,
-                ram_gb=ram_gb,
-                executor_name=self.executor.name,
-                default_effort=self.default_effort,
-                rules=self.rules,
-            ),
+        card = format_status_card_html(
+            rec, guard_mode=guard_mode, ram_gb=ram_gb, executor_name=self.executor.name,
+            default_effort=self.default_effort, rules=self.rules,
         )
+        return RelayResponse(True, True, "status", card, msg_id, {"state": rec["state"], "guard_mode": guard_mode, "free_ram_gb": ram_gb})
 
     def _cmd_guard(self, args: list[str], msg_id: int | None) -> RelayResponse:
         sub = args[0].strip().lower() if args else "status"
         is_query = sub in ("status", "show", "get")
         pol = self.get_guard_policy() if is_query else self.set_guard_mode(sub)
-        return RelayResponse(
-            handled=True,
-            ok=True,
-            action="guard",
-            reply_to_message_id=msg_id,
-            data=pol,
-            html_text=format_guard_card_html(pol, updated=not is_query, rules=self.rules),
-        )
+        return RelayResponse(True, True, "guard", format_guard_card_html(pol, updated=not is_query, rules=self.rules), msg_id, pol)
 
     def format_execution_result(
         self,
