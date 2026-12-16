@@ -304,7 +304,7 @@ class RelayFlowAndGuardrailTests(unittest.TestCase):
 class BridgeWiringTests(unittest.TestCase):
     def test_bridge_commands_listener_dispatch_and_outcome_notify(self) -> None:
         reg_cmds = {c["command"] for c in bridge.COMMAND_REGISTRY}
-        for cmd in ("agyready", "agyset", "agygo", "agycancel", "agystatus", "guard"):
+        for cmd in ("agy", "guard"):
             self.assertIn(cmd, reg_cmds)
 
         with tempfile.TemporaryDirectory() as tmp:
