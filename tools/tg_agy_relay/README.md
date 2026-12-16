@@ -15,11 +15,12 @@ ag_drive_bridge (Single getUpdates Poller)
   ▼
 tg_agy_relay.manager.RelayManager  ──► Guardrails: chat_id, sandbox, size/item caps,
   │                                     double-submit lock, RAM check, /guard mode
-  ├──► BufferStore (IDLE -> BUFFERING -> STAGED -> SUBMITTED)
+  ├──► BufferStore (IDLE -> BUFFERING -> STAGED -> COMPILING -> AWAITING_CONFIRM -> RUNNING)
   │      <project>/.shared/tg_agy_stage/<session_id>/
   │        ├── manifest.json
   │        ├── prompt.md (ordered msgs + reply-quote IST ts + B1 push contract)
   │        └── attachments/* (sanitized + sha256)
+  ├──► ask_compiler.py (Stage 1 deterministic repo-mismatch & CEO Ask Syntax, 0% LLM quota)
   ├──► JobRegistry (.shared/job_index.json + Drive inbox fallback)
   │      QUEUED -> RUNNING -> PASS / FAILED / KILLED (J-xxxxxx)
   └──► usage_delta (.shared/usage_history.jsonl)
@@ -39,7 +40,10 @@ formatter.py + telegram_rules.json -> ONE compact 3-part HTML card (<= 3600 char
 |---|---|
 | `/agy ready [project] [effort]` | Opens persistent buffer (`madhumangal` + `medium` defaults). Supports `xhigh` / `extra-high`. |
 | `/agy set` | Validates non-empty buffer and stages `manifest.json`, `prompt.md`, and `attachments/`. |
-| `/agy go [effort]` | Auto-runs `set` if `BUFFERING`, assigns `J-xxxxxx`, attaches `/guard` mode, submits to executor. |
+| `/agy go [--fast] [effort]` | Stages & compiles CEO ask (`AWAITING_CONFIRM`), or submits immediately with `--fast` / `direct` mode. |
+| `/agy confirm [job_id]` | Approves an `AWAITING_CONFIRM` CEO ask and submits it to the executor. |
+| `/agy answer <text>` | Appends CEO clarification to a pending ask and re-compiles cleanly. |
+| `/agy mode [ceo\|direct]` | Views or toggles default confirmation mode (`ceo` by default). |
 | `/agy status` | Shows buffer state, active jobs, item/file count, active `/guard` mode, executor, and free RAM. |
 | `/agy cancel` | Moves any staged dir to `_cancelled/` (never deletes) and resets state to `IDLE`. |
 | `/agy job <id>` | Looks up `J-xxxxxx` or `task_id` in `.shared/job_index.json`, falling back to Drive `inbox/report_*.md` and `master_report_*.md`. |

@@ -152,7 +152,7 @@ class UnifiedAgyHelpAndB1GateTests(unittest.TestCase):
             (repo / ".git").mkdir(parents=True)
             mgr = RelayManager(
                 default_repo=repo, allowed_chat_id="55", executor=DryRunExecutor(),
-                host_rules_override=None, inbox_dir=None, ram_checker=lambda: 7.5,
+                host_rules_override=None, inbox_dir=None, ram_checker=lambda: 7.5, default_mode="direct",
             )
             self.assertTrue(mgr.handle_message({"chat": {"id": "55"}, "message_id": 1, "text": "/agy ready madhumangal xhigh"}).ok)
             self.assertTrue(mgr.handle_message({"chat": {"id": "55"}, "message_id": 2, "text": "Build feature"}).ok)
@@ -255,6 +255,7 @@ class BridgeV794CandidateTests(unittest.TestCase):
                 return {"ok": True, "result": {"message_id": len(sent)}}
 
             with mock.patch.object(cand, "tg_api_call", side_effect=fake_tg):
+                self.assertTrue(cand.process_telegram_update(state, env, {"message": {"chat": {"id": "555"}, "message_id": 0, "text": "/agy mode direct"}}, "555", token="tok"))
                 self.assertTrue(cand.process_telegram_update(state, env, {"message": {"chat": {"id": "555"}, "message_id": 1, "text": "/agy ready madhumangal high"}}, "555", token="tok"))
                 self.assertTrue(cand.process_telegram_update(state, env, {"message": {"chat": {"id": "555"}, "message_id": 2, "text": "Implement v7.9.4"}}, "555", token="tok"))
                 self.assertTrue(cand.process_telegram_update(state, env, {"message": {"chat": {"id": "555"}, "message_id": 3, "text": "/agy go"}}, "555", token="tok"))

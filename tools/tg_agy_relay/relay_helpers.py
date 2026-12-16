@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from .b1_contract import build_three_part_sections
-from .executors import ExecutionRequest, ExecutionResult
-from .formatter import esc, format_relay_card
-from .job_registry import format_elapsed, make_job_id, normalize_job_status, status_icon
+from .executors import ExecutionRequest, ExecutionResult, RelayExecutor
+from .formatter import esc, format_app_changelog_html, format_relay_card
+from .job_registry import JobRegistry, format_elapsed, make_job_id, normalize_job_status, status_icon
 from .rules import VALID_EFFORTS, TelegramRules, load_rules
 
 VALID_GUARD_MODES = ("ro", "safe_write", "code_repo")
@@ -96,7 +96,7 @@ def save_guard_mode(policy_path: Path, default_repo: Path, mode_raw: str) -> dic
 def format_status_card_html(
     rec: dict[str, Any], *, guard_mode: str, ram_gb: float | None,
     executor_name: str, default_effort: str, rules: TelegramRules,
-    recent_jobs: list[dict[str, Any]] | None = None,
+    recent_jobs: list[dict[str, Any]] | None = None, relay_mode: str = "ceo",
 ) -> str:
     """Render /agy status card."""
     ram_str = f"{ram_gb:.2f} GB free" if ram_gb is not None else "unknown"
@@ -122,12 +122,28 @@ def format_status_card_html(
             ("Session", rec.get("session_id") or "none"),
             ("Project", rec.get("project_key") or "-"),
             ("Effort", rec.get("effort") or default_effort),
+            ("Mode", relay_mode),
             ("Guard", guard_mode),
             ("RAM", ram_str),
         ],
         summary=f"Items: {len(rec.get('items') or [])} | Attachments: {len(rec.get('attachments') or [])} | Executor: `{executor_name}`",
         details=details,
         rules=rules,
+    )
+
+
+def format_mode_card_html(mode: str, *, updated: bool, rules: TelegramRules) -> str:
+    """Render /agy mode card."""
+    heading = f"Relay Mode -> {mode.upper()}" if updated else f"Active Relay Mode: {mode.upper()}"
+    desc = (
+        "CEO 2-stage ask compiler enabled (`IDLE -> BUFFERING -> STAGED -> COMPILING -> AWAITING_CONFIRM -> RUNNING`). "
+        "Use `/agy go --fast` for trivial tasks."
+        if mode == "ceo"
+        else "Direct mode enabled (`/agy go` skips confirmation gate)."
+    )
+    return format_relay_card(
+        "🧭", heading, fields=[("Mode", mode)], summary=desc,
+        next_action="Send `/agy mode ceo` or `/agy mode direct` to switch.", rules=rules,
     )
 
 
@@ -219,6 +235,9 @@ def format_bridge_task_outcome_card(
         not_expect_items=item.get("not_expect_items"),
     )
     summary = f"Commit: `{commit}`\n\n{three_part}" if commit else three_part
+    changelog_html = format_app_changelog_html(item.get("app_changes"))
+    if changelog_html:
+        summary = f"{summary}\n\n{changelog_html}"
     footer = str(usage_footer or item.get("usage_footer") or "").strip()
     if footer:
         summary = f"{summary}\n\n{footer}"
@@ -284,3 +303,76 @@ def format_jobs_list_html(jobs: list[dict[str, Any]], rules: TelegramRules | Non
         "📋", f"Recent AGY Jobs ({len(jobs)})", summary="\n".join(lines),
         next_action="Send `/agy job <J-xxxxxx>` for full summary & 3-part outcome.", rules=cfg,
     )
+
+
+def submit_staged_request(
+    *,
+    store: Any,
+    executor: RelayExecutor,
+    job_registry: JobRegistry,
+    rules: TelegramRules,
+    chat_id: str,
+    staged: dict[str, Any],
+    effort: str,
+    guard_mode: str,
+    free_ram_gb: float | None,
+    msg_id: int | None,
+    running_state: str,
+    submitted_state: str,
+) -> tuple[ExecutionRequest, ExecutionResult, str, str]:
+    """Execute staged request, update JobRegistry & BufferStore, and return (req, res, job_id, html)."""
+    store.mark_running(chat_id)
+    prompt_path = Path(staged["prompt_path"])
+    request = ExecutionRequest(
+        task_id=str(staged["session_id"]), session_id=staged["session_id"], chat_id=chat_id,
+        project_key=staged["project_key"], project_dir=Path(staged["project_dir"]),
+        stage_dir=Path(staged["staged_dir"]), manifest_path=Path(staged["manifest_path"]),
+        prompt_path=prompt_path, prompt_text=prompt_path.read_text(encoding="utf-8"),
+        effort=effort, guard_mode=guard_mode, reply_to_message_id=msg_id,
+        telegram_rules=rules.to_dict(), attachments=list(staged.get("attachments") or []),
+        compiled_ask=staged.get("compiled_ask"),
+    )
+    result = executor.execute(request)
+    if result.status == "QUEUED":
+        job_rec = job_registry.record_queued(result.task_id, project=request.project_key, effort=effort, summary=result.summary)
+    else:
+        job_rec = job_registry.record_completion(
+            result.task_id, status=result.status, exit_code=result.exit_code,
+            project=request.project_key, effort=effort, summary=result.summary, report_path=result.report_path,
+        )
+    job_id = job_rec["job_id"]
+    if result.ok:
+        final_state = running_state if result.status == "QUEUED" else submitted_state
+        store.mark_submitted(chat_id, task_id=result.task_id, executor_name=result.executor_name, reply_to_message_id=msg_id, job_id=job_id, final_state=final_state)
+    html_card = format_execution_result_card(result, rules=rules, request=request, free_ram_gb=free_ram_gb, job_id=job_id)
+    return request, result, job_id, html_card
+
+
+def resolve_project_path(
+    raw_key: str | None,
+    *,
+    default_repo: Path,
+    projects_root: Path,
+    project_resolver: Any = None,
+    error_cls: type[Exception] = ValueError,
+) -> tuple[str, Path]:
+    """Validate and sandbox-check a target project key into (project_key, resolved_dir)."""
+    key = (raw_key or "madhumangal").strip() or "madhumangal"
+    if ".." in key or key.startswith(("/", "\\")) or ":" in key:
+        raise error_cls(f"Invalid project identifier '{key}'.")
+    if project_resolver is not None:
+        resolved_key, resolved_dir = project_resolver(key)
+    elif key.lower() == "madhumangal":
+        resolved_key, resolved_dir = "madhumangal", default_repo
+    else:
+        norm = key.replace("\\", "/").strip("/")
+        candidate = (projects_root / norm).resolve()
+        if not candidate.is_dir():
+            raise error_cls(f"Unknown project '{key}' inside {projects_root}.")
+        resolved_key, resolved_dir = norm, candidate
+    resolved_path = Path(resolved_dir).resolve()
+    if not any(resolved_path == b or b in resolved_path.parents for b in (default_repo, projects_root)):
+        raise error_cls(f"Sandbox blocked project outside workspace root: {resolved_path}")
+    if not resolved_path.is_dir():
+        raise error_cls(f"Project directory does not exist: {resolved_path}")
+    return resolved_key, resolved_path

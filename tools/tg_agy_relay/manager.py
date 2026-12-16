@@ -6,19 +6,27 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .buffer_store import (
-    STATE_BUFFERING, STATE_IDLE, STATE_STAGED, STATE_SUBMITTED,
-    BufferError, BufferStore, DownloadCallback, download_attachment_safely,
-    extract_attachment_specs, extract_reply_context, format_ist_timestamp,
+from .ask_compiler import (
+    DEFAULT_RELAY_MODE,
+    compile_ask_stage1,
+    format_ceo_ask_card_html,
+    matches_ask_identifier,
 )
+from .buffer_store import (
+    STATE_AWAITING_CONFIRM, STATE_BUFFERING, STATE_COMPILING, STATE_IDLE,
+    STATE_RUNNING, STATE_STAGED, STATE_SUBMITTED,
+    BufferError, BufferStore, DownloadCallback,
+)
+from .telegram_media import prepare_buffered_item
 from .executors import ExecutionRequest, ExecutionResult, OutboxAgyExecutor, RelayExecutor
 from .formatter import esc, format_relay_card
 from .help_renderer import get_default_relay_registry, parse_help_request, render_help
 from .job_registry import DEFAULT_BRIDGE_INBOX, JobRegistry
 from .relay_helpers import (
     format_bridge_task_outcome_card, format_execution_result_card, format_guard_card_html,
-    format_job_card_html, format_jobs_list_html, format_staged_card_html, format_status_card_html,
-    get_free_ram_gb, is_effort_token, load_guard_policy, save_guard_mode,
+    format_job_card_html, format_jobs_list_html, format_mode_card_html,
+    format_staged_card_html, format_status_card_html, get_free_ram_gb,
+    is_effort_token, load_guard_policy, resolve_project_path, save_guard_mode, submit_staged_request,
 )
 from .rules import TelegramRules, load_rules, normalize_effort
 
@@ -48,7 +56,8 @@ class RelayManager:
         rules: TelegramRules | None = None, host_rules_override: Path | None = None,
         guard_policy_path: Path | None = None, project_resolver: Callable[[str | None], tuple[str, Path]] | None = None,
         file_downloader: DownloadCallback | None = None, ram_checker: Callable[[], float | None] = get_free_ram_gb,
-        default_effort: str = "medium", job_registry: JobRegistry | None = None,
+        default_effort: str = "medium", default_mode: str = DEFAULT_RELAY_MODE,
+        job_registry: JobRegistry | None = None,
         inbox_dir: Path | None = DEFAULT_BRIDGE_INBOX, command_registry: list[dict[str, Any]] | None = None,
     ) -> None:
         self.default_repo = Path(default_repo).resolve()
@@ -61,6 +70,7 @@ class RelayManager:
         self.executor: RelayExecutor = executor or OutboxAgyExecutor(outbox_dir or (self.default_repo / ".shared" / "tg_relay_outbox"))
         self._project_resolver, self.file_downloader, self.ram_checker = project_resolver, file_downloader, ram_checker
         self.default_effort = normalize_effort(default_effort, default="medium")
+        self.default_mode = default_mode if default_mode in ("ceo", "direct") else DEFAULT_RELAY_MODE
         self.job_registry = job_registry or JobRegistry(self.default_repo / ".shared" / "job_index.json", inbox_dir=inbox_dir)
         self.command_registry = command_registry
 
@@ -73,27 +83,10 @@ class RelayManager:
         return self.command_registry if self.command_registry is not None else get_default_relay_registry()
 
     def _resolve_project(self, raw_key: str | None) -> tuple[str, Path]:
-        key = (raw_key or "madhumangal").strip() or "madhumangal"
-        if ".." in key or key.startswith(("/", "\\")) or ":" in key:
-            raise BufferError(f"Invalid project identifier '{key}'.")
-        if self._project_resolver is not None:
-            resolved_key, resolved_dir = self._project_resolver(key)
-        elif key.lower() == "madhumangal":
-            resolved_key, resolved_dir = "madhumangal", self.default_repo
-        else:
-            norm = key.replace("\\", "/").strip("/")
-            candidate = (self.projects_root / norm).resolve()
-            if not candidate.is_dir():
-                raise BufferError(f"Unknown project '{key}' inside {self.projects_root}.")
-            resolved_key, resolved_dir = norm, candidate
-
-        resolved_path = Path(resolved_dir).resolve()
-        allowed_bases = (self.default_repo, self.projects_root)
-        if not any(resolved_path == b or b in resolved_path.parents for b in allowed_bases):
-            raise BufferError(f"Sandbox blocked project outside workspace root: {resolved_path}")
-        if not resolved_path.is_dir():
-            raise BufferError(f"Project directory does not exist: {resolved_path}")
-        return resolved_key, resolved_path
+        return resolve_project_path(
+            raw_key, default_repo=self.default_repo, projects_root=self.projects_root,
+            project_resolver=self._project_resolver, error_cls=BufferError,
+        )
 
     def get_guard_policy(self) -> dict[str, Any]:
         return load_guard_policy(self.guard_policy_path, self.default_repo)
@@ -129,6 +122,13 @@ class RelayManager:
         session = self.store.get_session(chat_id)
         if session["state"] == STATE_BUFFERING:
             return self._ingest_buffered_message(chat_id, msg, session)
+        if session["state"] == STATE_AWAITING_CONFIRM:
+            msg_html = format_relay_card(
+                "⏳", "Ask Awaiting Confirmation",
+                summary=f"Ask <code>{esc(session.get('ask_id') or session['session_id'])}</code> is awaiting confirmation.",
+                next_action="Send `/agy confirm`, `/agy answer <text>`, or `/agy cancel`.", rules=self.rules,
+            )
+            return RelayResponse(True, False, "awaiting_confirm_pending", msg_html, msg_id)
         if session["state"] == STATE_STAGED:
             msg_html = format_relay_card(
                 "⚠️", "Buffer Already Staged",
@@ -170,6 +170,9 @@ class RelayManager:
             "ready": lambda: self._cmd_ready(chat_id, rest, msg_id),
             "set": lambda: self._cmd_set(chat_id, msg_id),
             "go": lambda: self._cmd_go(chat_id, rest, msg_id),
+            "confirm": lambda: self._cmd_confirm(chat_id, rest, msg_id),
+            "answer": lambda: self._cmd_answer(chat_id, rest, msg_id),
+            "mode": lambda: self._cmd_mode(rest, msg_id),
             "status": lambda: self._cmd_status(chat_id, msg_id),
             "cancel": lambda: self._cmd_cancel(chat_id, msg_id),
             "job": lambda: self._cmd_job(rest, msg_id),
@@ -208,30 +211,14 @@ class RelayManager:
     def _ingest_buffered_message(self, chat_id: str, msg: dict[str, Any], session: dict[str, Any]) -> RelayResponse:
         msg_id = msg.get("message_id")
         try:
-            text_body = str(msg.get("text") or msg.get("caption") or "").strip()
-            reply_ctx = extract_reply_context(msg, ist_offset_minutes=self.rules.ist_offset_minutes)
-            att_specs = extract_attachment_specs(msg)
-            if not text_body and not att_specs and reply_ctx is None:
+            prepared = prepare_buffered_item(
+                msg, stage_att_dir=self.store.stage_dir_for(session) / "attachments",
+                used_bytes=self.store.total_staged_bytes(chat_id), rules=self.rules, file_downloader=self.file_downloader,
+            )
+            if prepared is None:
                 return RelayResponse(handled=True, ok=True, action="buffered_noop", reply_to_message_id=msg_id)
-
-            stage_att_dir = self.store.stage_dir_for(session) / "attachments"
-            used_bytes = self.store.total_staged_bytes(chat_id)
-            bundle_cap = self.rules.max_bundle_mb * 1024 * 1024
-            saved_atts: list[dict[str, Any]] = []
-            for spec in att_specs:
-                meta = download_attachment_safely(spec, stage_att_dir, self.rules, max(0, bundle_cap - used_bytes), self.file_downloader)
-                used_bytes += meta["size_bytes"]
-                saved_atts.append(meta)
-
-            item = {
-                "message_id": msg_id, "unix_ts": msg.get("date"),
-                "timestamp_ist": format_ist_timestamp(msg.get("date"), self.rules.ist_offset_minutes),
-                "kind": "media" if saved_atts else "text", "text": text_body,
-                "reply_context": reply_ctx, "attachment_names": [a["stored_name"] for a in saved_atts],
-            }
+            item, saved_atts, note_txt = prepared
             updated = self.store.append_item(chat_id, item, saved_atts, max_items=self.rules.max_buffered_items)
-            notes = [p for p in (f"+{len(saved_atts)} file(s)" if saved_atts else "", f"quote@{reply_ctx['timestamp_ist']}" if reply_ctx else "") if p]
-            note_txt = f" ({', '.join(notes)})" if notes else ""
             return RelayResponse(
                 True, True, "buffered",
                 f"📥 <b>Buffered #{len(updated['items'])}</b>{esc(note_txt)} • <code>{esc(updated['session_id'])}</code>",
@@ -247,58 +234,79 @@ class RelayManager:
         staged = self._stage_internal(chat_id)
         return RelayResponse(True, True, "staged", format_staged_card_html(staged, self.rules), msg_id, staged)
 
-    def _cmd_go(self, chat_id: str, args: list[str], msg_id: int | None) -> RelayResponse:
+    def _compile_and_await(self, chat_id: str, *, effort: str | None = None, msg_id: int | None = None) -> RelayResponse:
+        guard_mode = self.get_guard_policy()["mode"]
+        compiling = self.store.set_compiling(chat_id, effort=effort)
+        ask = compile_ask_stage1(compiling, guard_mode=guard_mode, effort=effort or compiling.get("effort"))
+        saved = self.store.set_awaiting_confirm(chat_id, compiled_ask=ask.to_dict(), rules=self.rules, guard_mode=guard_mode)
+        return RelayResponse(
+            handled=True, ok=True, action="awaiting_confirm", reply_to_message_id=msg_id,
+            data={"ask_id": ask.ask_id, "job_id": ask.job_id, "state": saved["state"], "repo_mismatch": ask.repo_mismatch, "open_doubts": list(ask.open_doubts)},
+            html_text=format_ceo_ask_card_html(ask, rules=self.rules),
+        )
+
+    def _submit_staged(self, chat_id: str, staged: dict[str, Any], *, effort: str, msg_id: int | None) -> RelayResponse:
+        _, result, job_id, html_card = submit_staged_request(
+            store=self.store, executor=self.executor, job_registry=self.job_registry, rules=self.rules,
+            chat_id=chat_id, staged=staged, effort=effort, guard_mode=self.get_guard_policy()["mode"],
+            free_ram_gb=self.ram_checker(), msg_id=msg_id, running_state=STATE_RUNNING, submitted_state=STATE_SUBMITTED,
+        )
+        return RelayResponse(
+            handled=True, ok=result.ok, action="submitted" if result.ok else "execute_failed", reply_to_message_id=msg_id,
+            data={"job_id": job_id, "task_id": result.task_id, "status": result.status, "executor": result.executor_name, "state": self.store.get_session(chat_id)["state"]},
+            html_text=html_card,
+        )
+
+    def _with_submit_lock(self, chat_id: str, fn: Callable[[], RelayResponse]) -> RelayResponse:
         if not self.store.acquire_submit_lock(chat_id):
             raise BufferError("Submission already in progress for this chat (double-submit blocked).")
         try:
+            return fn()
+        finally:
+            self.store.release_submit_lock(chat_id)
+
+    def _cmd_go(self, chat_id: str, args: list[str], msg_id: int | None) -> RelayResponse:
+        def _run() -> RelayResponse:
             cur = self.store.get_session(chat_id)
-            if cur["state"] == STATE_SUBMITTED:
+            if cur["state"] in (STATE_SUBMITTED, STATE_RUNNING):
                 raise BufferError(f"Session `{cur['session_id']}` was already submitted. Start a new one with `/agy ready`.")
             if cur["state"] == STATE_IDLE:
                 raise BufferError("No active buffer. Send `/agy ready [project] [effort]` first.")
+            fast_flag = any(a.strip().lower() == "--fast" for a in args)
+            eff_tokens = [a for a in args if a.strip().lower() != "--fast"]
             try:
-                effort_override = normalize_effort(args[0], default=cur.get("effort") or self.default_effort) if args else None
+                effort_override = normalize_effort(eff_tokens[0], default=cur.get("effort") or self.default_effort) if eff_tokens else None
             except ValueError as exc:
                 raise BufferError(str(exc)) from exc
-
-            staged = self._stage_internal(chat_id)
+            if cur["state"] == STATE_AWAITING_CONFIRM and not fast_flag:
+                raise BufferError(f"Ask `{cur.get('ask_id') or cur['session_id']}` is awaiting confirmation. Send `/agy confirm`, `/agy answer <text>`, or `/agy go --fast`.")
+            staged = cur if cur["state"] == STATE_AWAITING_CONFIRM else self._stage_internal(chat_id)
             effective_effort = effort_override or staged.get("effort") or self.default_effort
-            guard_mode = self.get_guard_policy()["mode"]
-            free_ram_gb = self.ram_checker()
-            prompt_path = Path(staged["prompt_path"])
-            request = ExecutionRequest(
-                task_id=str(staged["session_id"]), session_id=staged["session_id"], chat_id=chat_id,
-                project_key=staged["project_key"], project_dir=Path(staged["project_dir"]),
-                stage_dir=Path(staged["staged_dir"]), manifest_path=Path(staged["manifest_path"]),
-                prompt_path=prompt_path, prompt_text=prompt_path.read_text(encoding="utf-8"),
-                effort=effective_effort, guard_mode=guard_mode, reply_to_message_id=msg_id,
-                telegram_rules=self.rules.to_dict(), attachments=list(staged.get("attachments") or []),
-            )
-            result = self.executor.execute(request)
-            if result.status == "QUEUED":
-                job_rec = self.job_registry.record_queued(
-                    result.task_id, project=request.project_key, effort=effective_effort, summary=result.summary,
-                )
-            else:
-                job_rec = self.job_registry.record_completion(
-                    result.task_id, status=result.status, exit_code=result.exit_code,
-                    project=request.project_key, effort=effective_effort,
-                    summary=result.summary, report_path=result.report_path,
-                )
-            job_id = job_rec["job_id"]
-            if result.ok:
-                self.store.mark_submitted(
-                    chat_id, task_id=result.task_id, executor_name=result.executor_name,
-                    reply_to_message_id=msg_id, job_id=job_id,
-                )
-            return RelayResponse(
-                handled=True, ok=result.ok, action="submitted" if result.ok else "execute_failed",
-                reply_to_message_id=msg_id,
-                data={"job_id": job_id, "task_id": result.task_id, "status": result.status, "executor": result.executor_name},
-                html_text=self.format_execution_result(result, request=request, free_ram_gb=free_ram_gb, job_id=job_id),
-            )
-        finally:
-            self.store.release_submit_lock(chat_id)
+            if fast_flag or self.store.get_mode(self.default_mode) == "direct":
+                return self._submit_staged(chat_id, staged, effort=effective_effort, msg_id=msg_id)
+            return self._compile_and_await(chat_id, effort=effective_effort, msg_id=msg_id)
+        return self._with_submit_lock(chat_id, _run)
+
+    def _cmd_confirm(self, chat_id: str, args: list[str], msg_id: int | None) -> RelayResponse:
+        def _run() -> RelayResponse:
+            cur = self.store.get_session(chat_id)
+            if cur["state"] != STATE_AWAITING_CONFIRM:
+                raise BufferError("No ask awaiting confirmation. Use `/agy ready` -> `/agy go` first.")
+            if args and not matches_ask_identifier(args[0], cur):
+                raise BufferError(f"Ask `{args[0]}` does not match active awaiting ask `{cur.get('ask_id') or cur['session_id']}`.")
+            return self._submit_staged(chat_id, cur, effort=cur.get("effort") or self.default_effort, msg_id=msg_id)
+        return self._with_submit_lock(chat_id, _run)
+
+    def _cmd_answer(self, chat_id: str, args: list[str], msg_id: int | None) -> RelayResponse:
+        self.store.append_ceo_answer(chat_id, " ".join(args))
+        return self._compile_and_await(chat_id, msg_id=msg_id)
+
+    def _cmd_mode(self, args: list[str], msg_id: int | None) -> RelayResponse:
+        if not args or args[0].strip().lower() in ("status", "show", "get"):
+            mode = self.store.get_mode(self.default_mode)
+            return RelayResponse(True, True, "mode", format_mode_card_html(mode, updated=False, rules=self.rules), msg_id, {"mode": mode})
+        mode = self.store.set_mode(args[0])
+        return RelayResponse(True, True, "mode", format_mode_card_html(mode, updated=True, rules=self.rules), msg_id, {"mode": mode})
 
     def _cmd_cancel(self, chat_id: str, msg_id: int | None) -> RelayResponse:
         prev_state, info = self.store.cancel_session(chat_id)
@@ -315,6 +323,7 @@ class RelayManager:
         card = format_status_card_html(
             rec, guard_mode=guard_mode, ram_gb=ram_gb, executor_name=self.executor.name,
             default_effort=self.default_effort, rules=self.rules, recent_jobs=self.job_registry.list_jobs(5),
+            relay_mode=self.store.get_mode(self.default_mode),
         )
         return RelayResponse(True, True, "status", card, msg_id, {"state": rec["state"], "guard_mode": guard_mode, "free_ram_gb": ram_gb})
 

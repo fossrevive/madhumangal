@@ -10,6 +10,7 @@ description: Mandatory owner notification contract over Telegram on every task s
 - Every notification MUST pass through `tools/tg_agy_relay/formatter.py` using persistent formatting rules and MUST include:
   - **Compact Job ID (`J-xxxxxx`)** alongside `task_id` (tracked in `.shared/job_index.json`).
   - **3-Part Outcome Sections:** concise `✅ Done`, `🎯 Expect`, and `🚫 Do NOT Expect` bullets.
+  - **Crisp App-Change Changelog (`📦 App Changes`):** Whenever a job modifies any Android app repo (`madhumangal`, `madhu-qr`, `madhu-assistant`, `madhu-stt`, `madhu-toggles`, `madhu-db-viewer`), MUST include the crisp `format_app_changelog_html` block (`<b>📦 App Changes</b>` with `• <b>App Name</b> (version): summary • <b>/dev/repo</b>`), omitting untouched apps.
   - **Pre-Quota Batch Burn Delta (strictly above remaining quota):**
     - Normal: `📉 Batch used: 5h -26% • Wk -6%` above `📊 Quota left: 5h 74% (4h 40m) • Wk 62% (5d 16h)`.
     - Reset-safe: if a window reset mid-batch (`after > before`), render `5h reset (now 74%)` / `Wk reset (now 100%)` instead of a negative delta; if no baseline exists, render `N/A`.
@@ -42,3 +43,7 @@ description: Mandatory owner notification contract over Telegram on every task s
   - **`code_repo`**: Explicitly allowlisted Git repositories only (still archive-only, zero delete tool).
   - **`ro`**: Read-only inspection tools only.
 - **Zero delete tool exists anywhere in `safe-fs-mcp`**, and immutable denylist paths (`.madhu_keystores`, `notify.env`, `*.p12`, `*.key`, `*.pem`, `.ssh`, `Windows`, `System32`, `AppData`) are always blocked.
+
+## 6. Cross-Repo & Companion Plugin-Boundary Guardrail (`BLOCKED_EXTERNAL_REPO`)
+- **`BLOCKED_EXTERNAL_REPO`:** NEVER bypass, demote, or duplicate independent companion apps (`madhu-qr`, `madhu-assistant`, `madhu-stt`, `madhu-toggles`, `madhu-db-viewer`) inside `madhumangal` to manufacture a green run.
+- If a bug, crash, or logcat belongs to another repo, **HALT immediately with `BLOCKED_EXTERNAL_REPO`** and report the exact target repo over Telegram (and Stage 1 CEO Ask-Compiler flags repo mismatches in `OPEN_DOUBTS` before execution).

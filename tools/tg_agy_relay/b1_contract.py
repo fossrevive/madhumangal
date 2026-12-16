@@ -13,6 +13,7 @@ B1_DELIVERY_CONTRACT_LINES: tuple[str, ...] = (
     "## B1 Delivery, Secret Gate & 3-Part Outcome Contract",
     "- **Zero local-only changes:** Always commit and push completed work to a feature branch (`feat/*` or `fix/*`, or `wip/<job_id>` on failure; never leave finished work local-only).",
     "- **Fail-closed secret pre-push gate:** Never stage or push `.p12`, `.key`, `.pem`, `notify.env`, `.shared/`, or any file `>5MB`.",
+    "- **Cross-Repo Boundary (`BLOCKED_EXTERNAL_REPO`):** Never bypass, demote, or duplicate companion apps (`madhu-qr`, `madhu-assistant`, `madhu-stt`, `madhu-toggles`, `madhu-db-viewer`) inside `madhumangal`; halt immediately with `BLOCKED_EXTERNAL_REPO` if a bug/logcat belongs to another repo.",
     "- **3-Part Outcome Card:** End your summary with concise `✅ Done`, `🎯 Expect`, and `🚫 Do NOT Expect` bullets.",
     "- Follow `.agents/skills/telegram-ops-notify/SKILL.md`: report final PASS/FAIL cleanly to Telegram.",
 )
