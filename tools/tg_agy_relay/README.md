@@ -1,77 +1,82 @@
 # `tools/tg_agy_relay/` — Manager-Owned Telegram Answering Bot Flow
 
-Pure-Python 3 stdlib package powering buffered Telegram-to-AGY intake, reply-quote context extraction, attachment staging, pluggable LLM-free executors, and anti-bloat Telegram HTML formatting.
+Pure-Python 3 stdlib package powering unified `/agy` buffered intake, persistent Job ID tracking, reset-safe pre-quota batch burn deltas, DRY per-command help, pluggable LLM-free executors, and anti-bloat Telegram HTML formatting.
 
 ## Architecture Data Flow
 
 ```text
 Owner (Telegram)
-  │  /agyready [project] [effort]
+  │  /agy ready [project] [effort]
   │  messages + replies (w/ IST ts) + files/photos/voice
-  │  [/agyset] -> /agygo [effort]
+  │  [/agy set] -> /agy go [effort]
   ▼
-ag_drive_bridge.py (Single getUpdates Poller)
+ag_drive_bridge (Single getUpdates Poller)
   │
   ▼
 tg_agy_relay.manager.RelayManager  ──► Guardrails: chat_id, sandbox, size/item caps,
   │                                     double-submit lock, RAM check, /guard mode
-  ▼
-BufferStore (IDLE -> BUFFERING -> STAGED -> SUBMITTED)
-  │  stages <project>/.shared/tg_agy_stage/<session_id>/
-  │    ├── manifest.json
-  │    ├── prompt.md (ordered msgs + reply-quote IST ts + attachments)
-  │    └── attachments/* (sanitized + sha256)
+  ├──► BufferStore (IDLE -> BUFFERING -> STAGED -> SUBMITTED)
+  │      <project>/.shared/tg_agy_stage/<session_id>/
+  │        ├── manifest.json
+  │        ├── prompt.md (ordered msgs + reply-quote IST ts + B1 push contract)
+  │        └── attachments/* (sanitized + sha256)
+  ├──► JobRegistry (.shared/job_index.json + Drive inbox fallback)
+  │      QUEUED -> RUNNING -> PASS / FAILED / KILLED (J-xxxxxx)
+  └──► usage_delta (.shared/usage_history.jsonl)
+         pre-batch baseline -> reset-safe delta above remaining quota
   ▼
 RelayExecutor (Pluggable)
   ├── OutboxAgyExecutor   -> Drive bridge outbox/*.json (AGY cloud/local)
   ├── DryRunExecutor      -> Deterministic validation receipt (0% LLM quota)
   └── LocalScriptExecutor -> Deterministic local script/callable (0% LLM quota)
-  │
   ▼
-formatter.py + telegram_rules.json -> ONE compact Telegram HTML card (<= 3600 chars)
+formatter.py + telegram_rules.json -> ONE compact 3-part HTML card (<= 3600 chars)
 ```
 
-## Command Reference
+## Unified `/agy` Command Reference
 
 | Command | Behavior |
 |---|---|
-| `/agyready [project] [effort]` | Opens persistent buffer (`madhumangal` + `medium` defaults). Supports `xhigh` / `extra-high`. |
-| `/agyset` | Validates non-empty buffer and stages `manifest.json`, `prompt.md`, and `attachments/`. |
-| `/agygo [effort]` | Auto-runs `/agyset` if still `BUFFERING`, attaches active `/guard` mode, submits to executor. |
-| `/agycancel` | Moves any staged dir to `_cancelled/` (never deletes) and resets state to `IDLE`. |
-| `/agystatus` | Shows buffer state, item/file count, active `/guard` mode, executor, and free RAM. |
+| `/agy ready [project] [effort]` | Opens persistent buffer (`madhumangal` + `medium` defaults). Supports `xhigh` / `extra-high`. |
+| `/agy set` | Validates non-empty buffer and stages `manifest.json`, `prompt.md`, and `attachments/`. |
+| `/agy go [effort]` | Auto-runs `set` if `BUFFERING`, assigns `J-xxxxxx`, attaches `/guard` mode, submits to executor. |
+| `/agy status` | Shows buffer state, active jobs, item/file count, active `/guard` mode, executor, and free RAM. |
+| `/agy cancel` | Moves any staged dir to `_cancelled/` (never deletes) and resets state to `IDLE`. |
+| `/agy job <id>` | Looks up `J-xxxxxx` or `task_id` in `.shared/job_index.json`, falling back to Drive `inbox/report_*.md` and `master_report_*.md`. |
+| `/agy jobs [n]` | Lists last `N` jobs (`1..20`, default `8`) with Job ID, status icon, project, effort, and duration. |
+| `/agy help [subcmd]` | Shows unified `/agy` help or detailed help for one subcommand. |
 | `/guard [status\|ro\|safe_write\|code_repo]` | Views or updates persistent `safe-fs-mcp` policy mode. |
 
-## Reply-Quote & Timestamp Rules
+Legacy top-level aliases (`/agyready`, `/agyset`, `/agygo`, `/agycancel`, `/agystatus`) remain supported silently in the router without bloating Telegram's `setMyCommands` menu.
 
-- **Inbound to AGY:** When you reply to any Telegram message, `extract_reply_context()` captures the replied text/caption, sender/bot label, `message_id`, and **original Telegram timestamp converted to IST (`+05:30`)**, bundling it into `prompt.md` and `manifest.json`.
-- **Outbound to Owner:** Because Telegram already displays message timestamps natively, `formatter.py` strips redundant top/bottom/runner timestamps per `omit_redundant_timestamps: true`, trims CI/Gradle noise, converts Markdown tables/headings/code blocks into valid balanced Telegram HTML, and wraps long secondary details in `<blockquote expandable>`.
+## DRY Per-Command Help (`help_renderer.py`)
 
-## Persistent Rules Customization
+Single-source `COMMAND_REGISTRY` metadata (`usage`, `example`, `category`, `subcommands`) powers:
+- `/help` (compact categorized index)
+- `/help <cmd>` (e.g., `/help guard`, `/help workers`, `/help agy`)
+- `/<cmd> help`, `/<cmd> -h`, `/<cmd> --help` (including subcommands like `/agy job help`)
 
-Override precedence (lowest -> highest):
-1. `tools/tg_agy_relay/telegram_rules.json` (defaults)
-2. `C:\Users\saura\.madhu_master\tg_relay_rules.json` (host-wide override)
-3. `<repo>/.shared/tg_relay_rules.json` (workspace override)
+## Pre-Quota Batch Burn Delta (`usage_delta.py`)
+
+- Deduplicates parsed `latest_agy_usage.json` snapshots by `ts_ist` into `.shared/usage_history.jsonl` (bounded to 500 entries).
+- Captures a pre-batch baseline and renders the delta strictly above remaining quota:
+  - Normal: `📉 Batch used: 5h -26% • Wk -6%` above `📊 Quota left: 5h 74% (4h 40m) • Wk 62% (5d 16h)`
+  - Mid-batch reset (`after > before`): `5h reset (now 74%)` / `Wk reset (now 100%)` (or `N/A` if no baseline).
+
+## Standing B1 Always-Push & 3-Part Outcome Contract
+
+- Completed work MUST be committed and pushed to a feature branch (`feat/*`, `fix/*`, or `wip/<job_id>` on failure) behind `validate_push_safety()` (fail-closed gate blocking `.p12`, `.key`, `.pem`, `notify.env`, `.shared/`, and files `>5MB`).
+- Every completion/failure card includes `Job: J-xxxxxx` and concise `✅ Done`, `🎯 Expect`, and `🚫 Do NOT Expect` sections.
 
 ## LLM-Free Usage Examples
 
 ```python
 from pathlib import Path
-from tools.tg_agy_relay import DryRunExecutor, LocalScriptExecutor, RelayManager
+from tools.tg_agy_relay import DryRunExecutor, RelayManager
 
-mgr = RelayManager(
-    default_repo=Path("."),
-    executor=DryRunExecutor(),
-)
-mgr.handle_message({"chat": {"id": "1"}, "message_id": 10, "text": "/agyready madhumangal xhigh"})
+mgr = RelayManager(default_repo=Path("."), executor=DryRunExecutor())
+mgr.handle_message({"chat": {"id": "1"}, "message_id": 10, "text": "/agy ready madhumangal xhigh"})
 mgr.handle_message({"chat": {"id": "1"}, "message_id": 11, "text": "Run deterministic check"})
-resp = mgr.handle_message({"chat": {"id": "1"}, "message_id": 12, "text": "/agygo"})
-print(resp.html_text)
+resp = mgr.handle_message({"chat": {"id": "1"}, "message_id": 12, "text": "/agy go"})
+print(resp.data["job_id"], resp.html_text)
 ```
-
-## Troubleshooting
-
-- **`409 Conflict` from Telegram:** Ensure only ONE instance of `tools/ag_drive_bridge.py` is running; never launch a second `getUpdates` poller on `AG_TG_BOT_TOKEN`.
-- **`Attachment rejected`:** Default caps are `20 MB` per file and `50 MB` per staged bundle (`telegram_rules.json`).
-- **Low RAM warning (`< 4.0 GB`):** Stop Colibri/local LLMs before running Gradle or AGY tasks.

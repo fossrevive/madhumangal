@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .b1_contract import build_three_part_sections
 from .executors import ExecutionRequest, ExecutionResult
 from .formatter import esc, format_relay_card
-from .rules import VALID_EFFORTS, TelegramRules
+from .job_registry import format_elapsed, make_job_id, normalize_job_status, status_icon
+from .rules import VALID_EFFORTS, TelegramRules, load_rules
 
 VALID_GUARD_MODES = ("ro", "safe_write", "code_repo")
 
@@ -21,14 +23,10 @@ def get_free_ram_gb() -> float | None:
         try:
             class _MEMSTAT(ctypes.Structure):
                 _fields_ = [
-                    ("dwLength", ctypes.c_uint32),
-                    ("dwMemoryLoad", ctypes.c_uint32),
-                    ("ullTotalPhys", ctypes.c_uint64),
-                    ("ullAvailPhys", ctypes.c_uint64),
-                    ("ullTotalPageFile", ctypes.c_uint64),
-                    ("ullAvailPageFile", ctypes.c_uint64),
-                    ("ullTotalVirtual", ctypes.c_uint64),
-                    ("ullAvailVirtual", ctypes.c_uint64),
+                    ("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32),
+                    ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                    ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64),
                     ("ullAvailExtendedVirtual", ctypes.c_uint64),
                 ]
 
@@ -71,9 +69,7 @@ def load_guard_policy(policy_path: Path, default_repo: Path) -> dict[str, Any]:
         except (OSError, ValueError):
             pass
     mode = str(default_data.get("mode") or "safe_write").strip().lower()
-    if mode not in VALID_GUARD_MODES:
-        mode = "safe_write"
-    default_data["mode"] = mode
+    default_data["mode"] = mode if mode in VALID_GUARD_MODES else "safe_write"
     return default_data
 
 
@@ -98,24 +94,26 @@ def save_guard_mode(policy_path: Path, default_repo: Path, mode_raw: str) -> dic
 
 
 def format_status_card_html(
-    rec: dict[str, Any],
-    *,
-    guard_mode: str,
-    ram_gb: float | None,
-    executor_name: str,
-    default_effort: str,
-    rules: TelegramRules,
+    rec: dict[str, Any], *, guard_mode: str, ram_gb: float | None,
+    executor_name: str, default_effort: str, rules: TelegramRules,
+    recent_jobs: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Render /agystatus card."""
+    """Render /agy status card."""
     ram_str = f"{ram_gb:.2f} GB free" if ram_gb is not None else "unknown"
     if ram_gb is not None and ram_gb < rules.min_free_ram_gb:
         ram_str += " (LOW RAM WARNING)"
     last_sub = rec.get("last_submitted")
     details = (
-        f"Last Submitted: `{last_sub.get('task_id')}` via `{last_sub.get('executor')}`"
+        f"Last Submitted: `{last_sub.get('job_id') or make_job_id(str(last_sub.get('task_id') or ''))}` "
+        f"(`{last_sub.get('task_id')}`) via `{last_sub.get('executor')}`"
         if isinstance(last_sub, dict)
         else ""
     )
+    if recent_jobs:
+        active = [j for j in recent_jobs if j.get("status") in ("RUNNING", "QUEUED")][:3]
+        if active:
+            act_txt = "\n".join(f"- `{j['job_id']}` {j['project']} [{j['status']}]" for j in active)
+            details = f"{details}\n\nActive Jobs:\n{act_txt}".strip()
     return format_relay_card(
         "📊",
         "AGY Relay Status",
@@ -149,7 +147,7 @@ def format_guard_card_html(pol: dict[str, Any], *, updated: bool, rules: Telegra
 
 
 def format_staged_card_html(staged: dict[str, Any], rules: TelegramRules) -> str:
-    """Render /agyset staged summary card."""
+    """Render /agy set staged summary card."""
     total_mb = round(sum(a.get("size_bytes", 0) for a in staged.get("attachments") or []) / (1024 * 1024), 2)
     return format_relay_card(
         "📦",
@@ -162,34 +160,31 @@ def format_staged_card_html(staged: dict[str, Any], rules: TelegramRules) -> str
             ("Files", f"{len(staged.get('attachments') or [])} ({total_mb} MB)"),
         ],
         summary=f"Manifest & prompt staged under <code>{esc(staged['staged_dir'])}</code>.",
-        next_action="Send /agygo [effort] to submit or /agycancel to abort.",
+        next_action="Send /agy go [effort] to submit or /agy cancel to abort.",
         rules=rules,
     )
 
 
 def format_execution_result_card(
-    result: ExecutionResult,
-    *,
-    rules: TelegramRules,
-    request: ExecutionRequest | None = None,
-    free_ram_gb: float | None = None,
+    result: ExecutionResult, *, rules: TelegramRules,
+    request: ExecutionRequest | None = None, free_ram_gb: float | None = None,
+    job_id: str | None = None,
 ) -> str:
-    """Format an ExecutionResult into one compact Telegram HTML card."""
-    badge = "✅" if result.ok else "❌"
-    if result.status == "QUEUED":
-        badge = "🚀"
-    elif result.status == "DRY_RUN":
-        badge = "🧪"
-    fields = [("Task", result.task_id), ("Status", result.status), ("Executor", result.executor_name)]
+    """Format an ExecutionResult into one compact Telegram HTML card with Job ID and 3-part summary."""
+    badge = "🚀" if result.status == "QUEUED" else ("🧪" if result.status == "DRY_RUN" else ("✅" if result.ok else "❌"))
+    jid = job_id or make_job_id(result.task_id)
+    fields = [("Job", jid), ("Task", result.task_id), ("Status", result.status), ("Executor", result.executor_name)]
     if request is not None:
         fields.extend([("Project", request.project_key), ("Effort", request.effort), ("Guard", request.guard_mode)])
     if free_ram_gb is not None and free_ram_gb < rules.min_free_ram_gb:
         fields.append(("RAM Warn", f"{free_ram_gb:.2f} GB free (< {rules.min_free_ram_gb} GB)"))
+    three_part = build_three_part_sections(ok=result.ok, health=result.summary, queued=(result.status == "QUEUED"))
+    summary_txt = f"{result.summary}\n\n{three_part}" if result.summary else three_part
     return format_relay_card(
         badge,
         f"AGY Relay {result.status}",
         fields=fields,
-        summary=result.summary,
+        summary=summary_txt,
         details=result.details or result.error,
         next_action="Await final PASS/FAIL card once AGY completes." if result.status == "QUEUED" else "",
         rules=rules,
@@ -197,38 +192,95 @@ def format_execution_result_card(
 
 
 def format_bridge_task_outcome_card(
-    item: dict[str, Any],
-    *,
-    rules: TelegramRules,
-    report_name: str = "",
-    details: str = "",
+    item: dict[str, Any], *, rules: TelegramRules, report_name: str = "",
+    details: str = "", usage_footer: str = "",
 ) -> tuple[str, int | None]:
-    """Format any completed bridge task (relay or drive outbox) for owner Telegram delivery."""
+    """Format any completed bridge task into a 3-part outcome card with Job ID & usage footer."""
     code = int(item.get("code", 1))
     ok = code == 0
     relay_meta = item.get("telegram_relay") if isinstance(item.get("telegram_relay"), dict) else {}
     reply_to_id = relay_meta.get("reply_to_message_id")
+    task_id = str(item.get("task_id") or "?")
+    job_id = str(item.get("job_id") or make_job_id(task_id))
+    branch = str(item.get("branch") or "-")
+    commit = str(item.get("last_commit") or "")
     fields = [
-        ("Task", str(item.get("task_id") or "?")),
-        ("Project", str(item.get("project") or "madhumangal")),
-        ("Effort", str(item.get("effort") or "-")),
-        ("Duration", f"{item.get('mins', '?')}m"),
-        ("Branch", str(item.get("branch") or "-")),
+        ("Job", job_id), ("Task", task_id), ("Project", str(item.get("project") or "madhumangal")),
+        ("Effort", str(item.get("effort") or "-")), ("Duration", f"{item.get('mins', '?')}m"), ("Branch", branch),
     ]
     if item.get("apk"):
         fields.append(("APK", str(item["apk"])))
     if report_name:
         fields.append(("Report", f"inbox/{report_name}"))
-    summary = str(item.get("health") or ("PASS" if ok else f"FAIL (exit {code})"))
-    if item.get("last_commit"):
-        summary += f"\nCommit: `{item['last_commit']}`"
+    health = str(item.get("health") or ("PASS" if ok else f"FAIL (exit {code})"))
+    three_part = build_three_part_sections(
+        ok=ok, branch=branch, commit=commit, health=health,
+        done_items=item.get("done_items"), expect_items=item.get("expect_items"),
+        not_expect_items=item.get("not_expect_items"),
+    )
+    summary = f"Commit: `{commit}`\n\n{three_part}" if commit else three_part
+    footer = str(usage_footer or item.get("usage_footer") or "").strip()
+    if footer:
+        summary = f"{summary}\n\n{footer}"
     card = format_relay_card(
-        "✅" if ok else "❌",
-        "Task Complete" if ok else "Task Failed",
-        fields=fields,
-        summary=summary,
-        details=details,
+        "✅" if ok else "❌", "Task Complete" if ok else "Task Failed",
+        fields=fields, summary=summary, details=details,
         next_action="" if ok else "Inspect report in Drive inbox/ and send /resume if paused.",
         rules=rules,
     )
     return card, (int(reply_to_id) if isinstance(reply_to_id, int) else None)
+
+
+def format_job_card_html(job: dict[str, Any], rules: TelegramRules | None = None) -> str:
+    """Format one Job ID lookup record as a compact Telegram HTML card."""
+    cfg = rules or load_rules(host_override_path=None)
+    st = normalize_job_status(str(job.get("status") or ""), exit_code=job.get("exit_code"))
+    fields = [
+        ("Job", str(job.get("job_id") or "-")),
+        ("Task", str(job.get("task_id") or "-")),
+        ("Status", f"{st}" + (f" (exit {job['exit_code']})" if job.get("exit_code") is not None else "")),
+        ("Project", str(job.get("project") or "-")),
+        ("Effort", str(job.get("effort") or "-")),
+        ("Duration", format_elapsed(job.get("elapsed_sec"))),
+    ]
+    if job.get("branch"):
+        fields.append(("Branch", str(job["branch"])))
+    if job.get("commit"):
+        fields.append(("Commit", str(job["commit"])[:48]))
+    if job.get("report_path"):
+        fields.append(("Report", str(job["report_path"])))
+    parts: list[str] = [str(job["summary"])] if job.get("summary") else []
+    if job.get("done_items"):
+        parts.append("**✅ Done:** " + "; ".join(str(x) for x in job["done_items"]))
+    if job.get("expect_items"):
+        parts.append("**🎯 Expect:** " + "; ".join(str(x) for x in job["expect_items"]))
+    if job.get("not_expect_items"):
+        parts.append("**🚫 Do NOT Expect:** " + "; ".join(str(x) for x in job["not_expect_items"]))
+    return format_relay_card(
+        status_icon(st), f"Job {job.get('job_id') or '?'}",
+        fields=fields, summary="\n\n".join(parts) if parts else "No summary recorded.", rules=cfg,
+    )
+
+
+def format_jobs_list_html(jobs: list[dict[str, Any]], rules: TelegramRules | None = None, *, limit: int = 8) -> str:
+    """Render recent jobs list for /agy jobs [n]."""
+    cfg = rules or load_rules(host_override_path=None)
+    if not jobs:
+        return format_relay_card(
+            "📋", "Recent AGY Jobs",
+            summary="No jobs recorded yet in `.shared/job_index.json`.",
+            next_action="Use `/agy job <id>` to search historical reports or `/agy ready` to start.",
+            rules=cfg,
+        )
+    lines = []
+    for rec in jobs[: max(1, min(20, limit))]:
+        st = normalize_job_status(str(rec.get("status") or ""), exit_code=rec.get("exit_code"))
+        lines.append(
+            f"{status_icon(st)} <code>{esc(rec.get('job_id') or '?')}</code> • "
+            f"<b>{esc(rec.get('project') or '-')}</b> ({esc(rec.get('effort') or '-')}, "
+            f"{esc(format_elapsed(rec.get('elapsed_sec')))}) [{esc(st)}]"
+        )
+    return format_relay_card(
+        "📋", f"Recent AGY Jobs ({len(jobs)})", summary="\n".join(lines),
+        next_action="Send `/agy job <J-xxxxxx>` for full summary & 3-part outcome.", rules=cfg,
+    )

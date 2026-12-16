@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .b1_contract import B1_DELIVERY_CONTRACT_LINES
 from .rules import TelegramRules, sanitize_filename
 from .telegram_media import (
     BufferError,
@@ -220,8 +221,7 @@ class BufferStore:
             lines.append("")
 
         lines.extend([
-            "## Delivery & Guardrail Contract",
-            "- Follow `.agents/skills/telegram-ops-notify/SKILL.md`: report final PASS/FAIL cleanly to Telegram.",
+            *B1_DELIVERY_CONTRACT_LINES,
             f"- Respect active `safe-fs-mcp` mode `{guard_mode}` (never delete files; archive only).",
         ])
         return "\n".join(lines).strip() + "\n"
@@ -245,6 +245,7 @@ class BufferStore:
         task_id: str,
         executor_name: str,
         reply_to_message_id: int | None,
+        job_id: str = "",
     ) -> dict[str, Any]:
         with self._lock:
             rec = self.get_session(chat_id)
@@ -252,6 +253,7 @@ class BufferStore:
             rec["last_submitted"] = {
                 "session_id": rec.get("session_id"),
                 "task_id": task_id,
+                "job_id": job_id,
                 "executor": executor_name,
                 "stage_dir": rec.get("staged_dir"),
                 "reply_to_message_id": reply_to_message_id,
