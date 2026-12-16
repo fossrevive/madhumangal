@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .b1_contract import B1_DELIVERY_CONTRACT_LINES
 from .rules import TelegramRules, sanitize_filename
 from .telegram_media import (
     BufferError,
@@ -27,14 +28,20 @@ from .telegram_media import (
 STATE_IDLE = "IDLE"
 STATE_BUFFERING = "BUFFERING"
 STATE_STAGED = "STAGED"
+STATE_COMPILING = "COMPILING"
+STATE_AWAITING_CONFIRM = "AWAITING_CONFIRM"
+STATE_RUNNING = "RUNNING"
 STATE_SUBMITTED = "SUBMITTED"
 
 __all__ = [
     "BufferError",
     "BufferStore",
     "DownloadCallback",
+    "STATE_AWAITING_CONFIRM",
     "STATE_BUFFERING",
+    "STATE_COMPILING",
     "STATE_IDLE",
+    "STATE_RUNNING",
     "STATE_STAGED",
     "STATE_SUBMITTED",
     "download_attachment_safely",
@@ -71,6 +78,10 @@ class BufferStore:
             "staged_dir": "",
             "manifest_path": "",
             "prompt_path": "",
+            "ask_id": "",
+            "job_id": "",
+            "compiled_ask": None,
+            "ceo_answers": [],
             "items": [],
             "attachments": [],
             "last_submitted": None,
@@ -95,10 +106,12 @@ class BufferStore:
     def open_buffer(self, chat_id: str, project_key: str, project_dir: Path, effort: str) -> dict[str, Any]:
         with self._lock:
             cur = self.get_session(chat_id)
-            if cur["state"] in (STATE_BUFFERING, STATE_STAGED) and (cur.get("items") or cur.get("attachments")):
+            if cur["state"] in (STATE_COMPILING, STATE_AWAITING_CONFIRM) or (
+                cur["state"] in (STATE_BUFFERING, STATE_STAGED) and (cur.get("items") or cur.get("attachments"))
+            ):
                 raise BufferError(
                     f"Active {cur['state']} buffer ({cur['session_id']}) already holds "
-                    f"{len(cur.get('items', []))} item(s). Send /agygo, /agyset, or /agycancel first."
+                    f"{len(cur.get('items', []))} item(s). Send /agy confirm, /agy go, or /agy cancel first."
                 )
             now_ist = dt.datetime.now(dt.timezone(dt.timedelta(minutes=self.ist_offset_minutes)))
             session_id = f"tg_{now_ist:%Y%m%d_%H%M%S}_{secrets.token_hex(3)}"
@@ -219,12 +232,86 @@ class BufferStore:
             )
             lines.append("")
 
+        answers = rec.get("ceo_answers") or []
+        if answers:
+            lines.append("## CEO Clarifications")
+            lines.extend(f"- #{idx}: {ans}" for idx, ans in enumerate(answers, 1))
+            lines.append("")
+
         lines.extend([
-            "## Delivery & Guardrail Contract",
-            "- Follow `.agents/skills/telegram-ops-notify/SKILL.md`: report final PASS/FAIL cleanly to Telegram.",
+            *B1_DELIVERY_CONTRACT_LINES,
             f"- Respect active `safe-fs-mcp` mode `{guard_mode}` (never delete files; archive only).",
         ])
         return "\n".join(lines).strip() + "\n"
+
+    def set_compiling(self, chat_id: str, *, effort: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            rec = self.get_session(chat_id)
+            if rec["state"] not in (STATE_STAGED, STATE_AWAITING_CONFIRM, STATE_COMPILING):
+                raise BufferError(f"Cannot compile from state {rec['state']}.")
+            if effort:
+                rec["effort"] = effort
+            rec["state"] = STATE_COMPILING
+            return self._save(chat_id, rec)
+
+    def set_awaiting_confirm(self, chat_id: str, *, compiled_ask: dict[str, Any], rules: TelegramRules, guard_mode: str) -> dict[str, Any]:
+        with self._lock:
+            rec = self.get_session(chat_id)
+            rec["state"] = STATE_AWAITING_CONFIRM
+            rec["ask_id"] = str(compiled_ask.get("ask_id") or "")
+            rec["job_id"] = str(compiled_ask.get("job_id") or rec["ask_id"])
+            rec["compiled_ask"] = compiled_ask
+            self._rewrite_staged_files(rec, guard_mode=guard_mode, compiled_ask=compiled_ask)
+            return self._save(chat_id, rec)
+
+    def append_ceo_answer(self, chat_id: str, answer_text: str) -> dict[str, Any]:
+        with self._lock:
+            rec = self.get_session(chat_id)
+            if rec["state"] not in (STATE_AWAITING_CONFIRM, STATE_STAGED):
+                raise BufferError("No ask is awaiting confirmation. Use /agy ready -> /agy go first.")
+            cleaned = str(answer_text or "").strip()
+            if not cleaned:
+                raise BufferError("Usage: /agy answer <clarification text>")
+            rec["ceo_answers"] = [*list(rec.get("ceo_answers") or []), cleaned]
+            return self._save(chat_id, rec)
+
+    def _rewrite_staged_files(self, rec: dict[str, Any], *, guard_mode: str, compiled_ask: dict[str, Any] | None) -> None:
+        if rec.get("prompt_path"):
+            p = Path(rec["prompt_path"])
+            tmp = p.with_name(".prompt.md.tmp")
+            tmp.write_text(self._build_staged_prompt(rec, guard_mode=guard_mode), encoding="utf-8")
+            os.replace(tmp, p)
+        if rec.get("manifest_path") and Path(rec["manifest_path"]).is_file():
+            mp = Path(rec["manifest_path"])
+            manifest = json.loads(mp.read_text(encoding="utf-8"))
+            manifest.update({"effort": rec.get("effort"), "guard_mode": guard_mode, "ceo_answers": list(rec.get("ceo_answers") or [])})
+            if compiled_ask is not None:
+                manifest["compiled_ask"] = compiled_ask
+            atomic_write_json(mp, manifest)
+
+    def mark_running(self, chat_id: str) -> dict[str, Any]:
+        with self._lock:
+            rec = self.get_session(chat_id)
+            rec["state"] = STATE_RUNNING
+            return self._save(chat_id, rec)
+
+    def get_mode(self, default_mode: str = "ceo") -> str:
+        mode_file = self.state_dir / "relay_mode.json"
+        if mode_file.is_file():
+            try:
+                val = str(json.loads(mode_file.read_text(encoding="utf-8")).get("mode") or "").strip().lower()
+                if val in ("ceo", "direct"):
+                    return val
+            except (OSError, ValueError):
+                pass
+        return default_mode if default_mode in ("ceo", "direct") else "ceo"
+
+    def set_mode(self, mode_raw: str) -> str:
+        mode = (mode_raw or "").strip().lower()
+        if mode not in ("ceo", "direct"):
+            raise BufferError(f"Invalid /agy mode '{mode_raw}'. Use: ceo | direct")
+        atomic_write_json(self.state_dir / "relay_mode.json", {"mode": mode})
+        return mode
 
     def acquire_submit_lock(self, chat_id: str) -> bool:
         with self._lock:
@@ -245,13 +332,16 @@ class BufferStore:
         task_id: str,
         executor_name: str,
         reply_to_message_id: int | None,
+        job_id: str = "",
+        final_state: str = STATE_SUBMITTED,
     ) -> dict[str, Any]:
         with self._lock:
             rec = self.get_session(chat_id)
-            rec["state"] = STATE_SUBMITTED
+            rec["state"] = final_state
             rec["last_submitted"] = {
                 "session_id": rec.get("session_id"),
                 "task_id": task_id,
+                "job_id": job_id,
                 "executor": executor_name,
                 "stage_dir": rec.get("staged_dir"),
                 "reply_to_message_id": reply_to_message_id,

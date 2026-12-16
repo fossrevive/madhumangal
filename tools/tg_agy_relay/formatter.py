@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from typing import Any
+
 from .html_sanitizer import (
     balance_and_truncate_html,
     esc,
@@ -43,8 +45,11 @@ _ALLOWED_HTML_TAG_RE = re.compile(
 )
 
 __all__ = [
+    "APP_DISPLAY_NAMES",
     "balance_and_truncate_html",
     "esc",
+    "extract_app_changes_from_text",
+    "format_app_changelog_html",
     "format_relay_card",
     "markdown_to_telegram_html",
     "strip_ansi",
@@ -52,6 +57,22 @@ __all__ = [
     "strip_redundant_timestamps",
     "trim_low_value_text",
 ]
+
+APP_DISPLAY_NAMES: dict[str, str] = {
+    "madhumangal": "Madhumangal",
+    "transcribe": "Madhumangal",
+    "madhu-qr": "Madhu QR",
+    "madhu-assistant": "Madhu Assistant Manager",
+    "madhu-stt": "Madhu STT",
+    "madhu-toggles": "Madhu Toggles",
+    "madhu-db-viewer": "Madhu DB Viewer",
+}
+
+_APP_CHANGE_LINE_RE = re.compile(
+    r"^(?:APP_CHANGE\s*:\s*(?P<repo1>[^|\n]+)\|(?P<ver1>[^|\n]*)\|(?P<desc1>[^\n]+)"
+    r"|[•*-]\s*(?:\*\*)?(?P<repo2>Madhumangal|Madhu\s+QR|Madhu\s+Assistant(?:\s+Manager)?|Madhu\s+STT|Madhu\s+Toggles|Madhu\s+DB\s+Viewer|madhumangal|madhu-qr|madhu-assistant|madhu-stt|madhu-toggles|madhu-db-viewer)(?:\*\*)?\s*(?:\((?P<ver2>[^)]+)\))?\s*:\s*(?P<desc2>[^\n]+))$",
+    re.IGNORECASE,
+)
 
 
 def _compile_noise_patterns(rules: TelegramRules) -> tuple[re.Pattern[str], ...]:
@@ -278,3 +299,63 @@ def format_relay_card(
         blocks.append(f"<b>Next:</b> {esc(next_action.strip())}")
 
     return balance_and_truncate_html("\n\n".join(blocks), cfg.max_chars)
+
+
+def _canonical_app_name(raw_repo: str) -> str:
+    key = (raw_repo or "").strip().replace("\\", "/").strip("/").split("/")[-1].lower()
+    if key in APP_DISPLAY_NAMES:
+        return APP_DISPLAY_NAMES[key]
+    for slug, disp in APP_DISPLAY_NAMES.items():
+        if key == disp.lower() or key.replace(" ", "-") == slug:
+            return disp
+    return ""
+
+
+def format_app_changelog_html(app_changes: list[dict[str, Any]] | dict[str, Any] | None) -> str:
+    """Render crisp Telegram HTML changelog block for modified Android app repos only."""
+    if not app_changes:
+        return ""
+    entries: list[dict[str, Any]] = []
+    if isinstance(app_changes, dict):
+        for repo_key, val in app_changes.items():
+            if isinstance(val, dict):
+                entries.append({"repo": repo_key, **val})
+            elif isinstance(val, str):
+                entries.append({"repo": repo_key, "summary": val})
+    elif isinstance(app_changes, list):
+        entries = [e for e in app_changes if isinstance(e, dict)]
+
+    lines: list[str] = []
+    for entry in entries:
+        if entry.get("changed") is False or entry.get("touched") is False or entry.get("modified") is False:
+            continue
+        raw_repo = str(entry.get("repo") or entry.get("app") or entry.get("project") or "").strip()
+        display = str(entry.get("display_name") or _canonical_app_name(raw_repo)).strip()
+        summary = " ".join(str(entry.get("summary") or entry.get("changelog") or entry.get("change") or "").split())
+        if not display or not summary or summary.lower() in ("none", "untouched", "no changes", "unchanged"):
+            continue
+        version = str(entry.get("version") or "").strip()
+        channel = str(entry.get("channel") if "channel" in entry else entry.get("target", "/dev/repo")).strip()
+        ver_part = f" ({esc(version)})" if version else ""
+        chan_part = f" • <b>{esc(channel)}</b>" if channel else ""
+        lines.append(f"• <b>{esc(display)}</b>{ver_part}: {esc(summary)}{chan_part}")
+
+    if not lines:
+        return ""
+    return "<b>📦 App Changes</b>\n" + "\n".join(lines)
+
+
+def extract_app_changes_from_text(text: str) -> list[dict[str, Any]]:
+    """Parse explicit APP_CHANGE or 📦 App Changes lines from agent output."""
+    out: list[dict[str, Any]] = []
+    for raw in (text or "").splitlines():
+        m = _APP_CHANGE_LINE_RE.match(raw.strip())
+        if not m:
+            continue
+        repo = (m.group("repo1") or m.group("repo2") or "").strip()
+        ver = (m.group("ver1") or m.group("ver2") or "").strip()
+        desc = (m.group("desc1") or m.group("desc2") or "").strip()
+        desc = re.sub(r"\s*•\s*/dev/repo\s*$", "", desc, flags=re.IGNORECASE).strip()
+        if _canonical_app_name(repo) and desc:
+            out.append({"repo": repo, "version": ver, "summary": desc, "channel": "/dev/repo"})
+    return out

@@ -119,6 +119,7 @@ class RelayFlowAndGuardrailTests(unittest.TestCase):
                 file_downloader=fake_dl,
                 ram_checker=lambda: 6.2,
                 default_effort="medium",
+                default_mode="direct",
             )
             # Unauthorized chat rejected
             unauth = mgr.handle_message({"chat": {"id": "9999"}, "message_id": 1, "text": "/agyready"})
@@ -232,6 +233,7 @@ class RelayFlowAndGuardrailTests(unittest.TestCase):
                 executor=ex_script,
                 host_rules_override=None,
                 ram_checker=lambda: 7.0,
+                default_mode="direct",
             )
             mgr.handle_message({"chat": {"id": "77"}, "message_id": 1, "text": "/agyready"})
             mgr.handle_message({"chat": {"id": "77"}, "message_id": 2, "text": "Run offline script"})
@@ -333,6 +335,7 @@ class BridgeWiringTests(unittest.TestCase):
                 mock.patch.object(bridge, "tg_api_call", side_effect=fake_tg_api),
                 mock.patch.object(bridge, "tg_download_file", return_value=("photos/pic.jpg", [b"jpegbytes"])),
             ):
+                self.assertTrue(bridge.process_telegram_update(state, env, {"message": {"chat": {"id": "555"}, "message_id": 9, "text": "/agy mode direct"}}, "555", token="tok"))
                 self.assertTrue(bridge.process_telegram_update(state, env, {"message": {"chat": {"id": "555"}, "message_id": 10, "text": "/agyready madhumangal xhigh"}}, "555", token="tok"))
                 self.assertTrue(bridge.process_telegram_update(state, env, {"message": {"chat": {"id": "555"}, "message_id": 11, "caption": "Screenshot bug", "photo": [{"file_id": "p_sm", "file_size": 50, "width": 10, "height": 10}, {"file_id": "p_lg", "file_size": 200, "width": 100, "height": 100}]}}, "555", token="tok"))
                 self.assertTrue(bridge.process_telegram_update(state, env, {"message": {"chat": {"id": "555"}, "message_id": 12, "text": "Fix UI card"}}, "555", token="tok"))

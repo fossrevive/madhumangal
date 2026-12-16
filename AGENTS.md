@@ -27,5 +27,6 @@ Modular, plug-and-play Android personal memory & proactive autopilot (`INTERRUPT
 ## Branching, Safety & Versioning
 - NEVER delete any file (`rm`/`del`/`Remove-Item`/`unlink`/Recycle Bin) or touch unrelated old files; if removing from an active path, create a local archive folder (e.g. `.shared/_archive/<YYYYMMDD>/`) and move it there.
 - Work only on `feature/*`, `bug/*`, `hotfix/*`, or `chore/*`; never commit directly to `main`. Commit/push only after gates pass (`qa-verifier` green for `origin`).
+- **Cross-Repo Boundary (`BLOCKED_EXTERNAL_REPO`):** NEVER bypass, demote, or duplicate independent companion apps (`madhu-qr`, `madhu-assistant`, `madhu-stt`, `madhu-toggles`, `madhu-db-viewer`) inside `madhumangal` to manufacture a green run. If a bug or logcat belongs to another repo, HALT immediately with `BLOCKED_EXTERNAL_REPO` and report the exact target repo to Telegram.
 - No hardcoded legacy brand strings (`GoodBot`, `GoodEcho`, `Echo AI`, `com.echo`) or unredacted secrets.
 - Keep `version.properties` on `0.x.y` (`VERSION_CODE < 10000`) until explicit F-Droid `1.0.0` release; align `fastlane/metadata/android/en-US/changelogs/<VERSION_CODE>.txt` (`<= 500` chars).

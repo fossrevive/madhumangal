@@ -208,3 +208,36 @@ def download_attachment_safely(
         "size_bytes": len(buf),
         "sha256": hasher.hexdigest(),
     }
+
+
+def prepare_buffered_item(
+    msg: dict[str, Any],
+    *,
+    stage_att_dir: Path,
+    used_bytes: int,
+    rules: TelegramRules,
+    file_downloader: DownloadCallback | None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], str] | None:
+    """Download/sanitize attachments and build a normalized BufferStore item, or None if noop."""
+    text_body = str(msg.get("text") or msg.get("caption") or "").strip()
+    reply_ctx = extract_reply_context(msg, ist_offset_minutes=rules.ist_offset_minutes)
+    att_specs = extract_attachment_specs(msg)
+    if not text_body and not att_specs and reply_ctx is None:
+        return None
+    bundle_cap = rules.max_bundle_mb * 1024 * 1024
+    saved_atts: list[dict[str, Any]] = []
+    for spec in att_specs:
+        meta = download_attachment_safely(spec, stage_att_dir, rules, max(0, bundle_cap - used_bytes), file_downloader)
+        used_bytes += meta["size_bytes"]
+        saved_atts.append(meta)
+    item = {
+        "message_id": msg.get("message_id"),
+        "unix_ts": msg.get("date"),
+        "timestamp_ist": format_ist_timestamp(msg.get("date"), rules.ist_offset_minutes),
+        "kind": "media" if saved_atts else "text",
+        "text": text_body,
+        "reply_context": reply_ctx,
+        "attachment_names": [a["stored_name"] for a in saved_atts],
+    }
+    notes = [p for p in (f"+{len(saved_atts)} file(s)" if saved_atts else "", f"quote@{reply_ctx['timestamp_ist']}" if reply_ctx else "") if p]
+    return item, saved_atts, (f" ({', '.join(notes)})" if notes else "")

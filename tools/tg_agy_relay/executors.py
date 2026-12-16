@@ -30,6 +30,7 @@ class ExecutionRequest:
     reply_to_message_id: int | None = None
     telegram_rules: dict[str, Any] = field(default_factory=dict)
     attachments: list[dict[str, Any]] = field(default_factory=list)
+    compiled_ask: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,7 @@ class OutboxAgyExecutor(RelayExecutor):
             "staged_dir": str(request.stage_dir),
             "manifest_path": str(request.manifest_path),
             "prompt_path": str(request.prompt_path),
+            "compiled_ask": request.compiled_ask,
             "telegram_relay": {
                 "source": "tg_agy_relay",
                 "session_id": request.session_id,
