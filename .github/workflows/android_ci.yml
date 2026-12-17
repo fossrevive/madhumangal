@@ -14,6 +14,12 @@ on:
       - "**.md"
       - "docs/**"
   workflow_dispatch:
+    inputs:
+      publish_dev:
+        description: "Build and publish signed rolling dev release (main only)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -184,27 +190,173 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Resolve Dev Beta Stamp (main push)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Resolve Dev Release Metadata
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_dev != false)
         shell: bash
         run: |
           set -euo pipefail
           STAMP_CORE="$(date -u +%Y%m%d_%H%M)"
-          BETA_STAMP="d${STAMP_CORE}"
           DEV_TAG="dev-${STAMP_CORE/_/-}"
+          BASE_VERSION="$(awk -F= '/^VERSION_NAME=/{print $2}' version.properties | tr -d '[:space:]')"
+          DEV_VERSION_CODE=$((1000 + ${{ github.run_number }}))
+          DEV_VERSION_NAME="${BASE_VERSION:-0.2.0}-dev.${{ github.run_number }}"
           BUILD_CREATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           {
-            echo "BETA_STAMP=$BETA_STAMP"
             echo "DEV_TAG=$DEV_TAG"
+            echo "DEV_VERSION_CODE=$DEV_VERSION_CODE"
+            echo "DEV_VERSION_NAME=$DEV_VERSION_NAME"
             echo "BUILD_CREATED_AT=$BUILD_CREATED_AT"
           } >> "$GITHUB_ENV"
 
-      - name: Build Dev Release APKs (main push)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: ./gradlew assembleDevRelease -PenableAbiSplits=true -PbetaStamp="${{ env.BETA_STAMP }}" -PbuildCreatedAt="${{ env.BUILD_CREATED_AT }}" -Dorg.gradle.java.installations.auto-detect=false -Dorg.gradle.java.installations.fromEnv=JAVA_HOME --no-daemon
+      - name: Configure dev keystore signing
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_dev != false)
+        shell: bash
+        env:
+          BETA_KS_B64: ${{ secrets.BETA_KEYSTORE_BASE64 }}
+          BETA_KS_PASSWORD: ${{ secrets.BETA_KEYSTORE_PASSWORD }}
+          BETA_KS_ALIAS: ${{ secrets.BETA_KEY_ALIAS }}
+          BETA_K_PASSWORD: ${{ secrets.BETA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BETA_KS_B64" ] || [ -z "$BETA_KS_PASSWORD" ] || [ -z "$BETA_KS_ALIAS" ] || [ -z "$BETA_K_PASSWORD" ]; then
+            if [ "${{ github.event.repository.fork }}" = "true" ] || [ "${{ github.repository }}" != "fossrevive/madhumangal" ]; then
+              echo "::notice::BETA_KEYSTORE_* secrets unavailable on fork; skipping signed dev release."
+              echo "SKIP_DEV_RELEASE=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::error::Missing required BETA_KEYSTORE_* secret(s). Debug signing fallback is forbidden for dev releases."
+            exit 1
+          fi
+          KEYSTORE_FILE="$RUNNER_TEMP/dev-release.jks"
+          printf "%s" "$BETA_KS_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+
+          export BETA_KEYSTORE_PASSWORD="$BETA_KS_PASSWORD"
+          export BETA_KEY_PASSWORD="$BETA_K_PASSWORD"
+          PROBE_JAVA="$RUNNER_TEMP/ProbeKey.java"
+          printf '%s\n' \
+            'import java.io.File;' \
+            'import java.security.KeyStore;' \
+            'public class ProbeKey {' \
+            '  public static void main(String[] args) throws Exception {' \
+            '    File ksFile = new File(args[0]);' \
+            '    String alias = args[1];' \
+            '    char[] storePass = System.getenv("BETA_KEYSTORE_PASSWORD").toCharArray();' \
+            '    char[] keyPass = System.getenv("BETA_KEY_PASSWORD").toCharArray();' \
+            '    KeyStore ks = KeyStore.getInstance(ksFile, storePass);' \
+            '    if (!ks.containsAlias(alias)) { System.exit(2); }' \
+            '    try {' \
+            '      if (ks.getKey(alias, keyPass) != null) { System.out.println("KEY_PASSWORD"); return; }' \
+            '    } catch (Exception ignored) {}' \
+            '    if (ks.getKey(alias, storePass) != null) { System.out.println("STORE_PASSWORD"); return; }' \
+            '    System.exit(1);' \
+            '  }' \
+            '}' > "$PROBE_JAVA"
+          if ! PROBE_MODE="$(java "$PROBE_JAVA" "$KEYSTORE_FILE" "$BETA_KS_ALIAS" 2>/dev/null)"; then
+            rm -f "$PROBE_JAVA"
+            echo "::error::Failed to unlock persistent keystore with BETA_KEY_PASSWORD or BETA_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+          rm -f "$PROBE_JAVA"
+          if [ "$PROBE_MODE" = "STORE_PASSWORD" ]; then
+            echo "::warning::BETA_KEY_PASSWORD failed to unlock key alias; using BETA_KEYSTORE_PASSWORD."
+            RESOLVED_KEY_PASSWORD="$BETA_KS_PASSWORD"
+          else
+            RESOLVED_KEY_PASSWORD="$BETA_K_PASSWORD"
+          fi
+
+          {
+            echo "BETA_KEYSTORE_PATH=$KEYSTORE_FILE"
+            echo "BETA_KEYSTORE_PASSWORD=$BETA_KS_PASSWORD"
+            echo "BETA_KEY_ALIAS=$BETA_KS_ALIAS"
+            echo "BETA_KEY_PASSWORD=$RESOLVED_KEY_PASSWORD"
+            echo "SIGNED_MODE=release"
+            echo "REQUIRE_BETA_SIGNING=true"
+            echo "SKIP_DEV_RELEASE=false"
+          } >> "$GITHUB_ENV"
+          echo "Configured persistent BETA_KEYSTORE_* signing for dev release."
+
+      - name: Build Dev Release APKs
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_dev != false)) && env.SKIP_DEV_RELEASE != 'true'
+        run: ./gradlew assembleDevRelease -PREQUIRE_BETA_SIGNING=true -PenableAbiSplits=true -PversionCodeOverride="${{ env.DEV_VERSION_CODE }}" -PversionNameOverride="${{ env.DEV_VERSION_NAME }}" -PbuildCreatedAt="${{ env.BUILD_CREATED_AT }}" -Dorg.gradle.java.installations.auto-detect=false -Dorg.gradle.java.installations.fromEnv=JAVA_HOME --no-daemon
+
+      - name: Verify dev APK signatures and package ID with apksigner
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_dev != false)) && env.SKIP_DEV_RELEASE != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/build-tools" ]; then
+            echo "::error::Android SDK build-tools directory not found (SDK_ROOT='$SDK_ROOT')"
+            exit 1
+          fi
+          BUILD_TOOLS_DIR="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          if [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found or not executable at $APKSIGNER"
+            exit 1
+          fi
+          AAPT_BIN=""
+          if [ -x "$BUILD_TOOLS_DIR/aapt2" ]; then
+            AAPT_BIN="$BUILD_TOOLS_DIR/aapt2"
+          elif [ -x "$BUILD_TOOLS_DIR/aapt" ]; then
+            AAPT_BIN="$BUILD_TOOLS_DIR/aapt"
+          fi
+
+          EXPECTED_SHA256="$(
+            keytool -list -v \
+              -keystore "$BETA_KEYSTORE_PATH" \
+              -alias "$BETA_KEY_ALIAS" \
+              -storepass:env BETA_KEYSTORE_PASSWORD \
+            | awk -F'SHA256:[[:space:]]*' '/SHA256:/ {gsub(/[:[:space:]]/, "", $2); print tolower($2); exit}'
+          )"
+          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Failed to extract valid SHA-256 certificate digest from keystore."
+            exit 1
+          fi
+
+          ARM64_APK="$(find app/build/outputs/apk/dev/release -type f -name '*arm64-v8a*.apk' | head -n 1 || true)"
+          UNIV_APK="$(find app/build/outputs/apk/dev/release -type f -name '*universal*.apk' | head -n 1 || true)"
+          test -n "$ARM64_APK" && test -s "$ARM64_APK"
+          test -n "$UNIV_APK" && test -s "$UNIV_APK"
+
+          for APK in "$ARM64_APK" "$UNIV_APK"; do
+            echo "Verifying $APK ..."
+            VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
+            echo "$VERIFY_OUT"
+            if printf "%s" "$VERIFY_OUT" | grep -qi "Android Debug"; then
+              echo "::error::$APK is signed with Android Debug key!"
+              exit 1
+            fi
+            ACTUAL_SHA256="$(printf "%s\n" "$VERIFY_OUT" | awk -F'SHA-256 digest:[[:space:]]*' '/SHA-256 digest:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')"
+            if [ -z "$ACTUAL_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "::error::$APK SHA-256 digest mismatch! expected=$EXPECTED_SHA256 actual=${ACTUAL_SHA256:-<none>}"
+              exit 1
+            fi
+            if [ -n "$AAPT_BIN" ]; then
+              BADGING="$("$AAPT_BIN" dump badging "$APK")"
+              if ! printf "%s" "$BADGING" | grep -q "package: name='io.github.fossrevive.madhumangal.dev'"; then
+                echo "::error::$APK package ID mismatch (expected io.github.fossrevive.madhumangal.dev)"
+                exit 1
+              fi
+              if printf "%s" "$BADGING" | grep -q "application-debuggable"; then
+                echo "::error::$APK must not be debuggable!"
+                exit 1
+              fi
+            fi
+          done
+
+          CERT_PREFIX="${EXPECTED_SHA256:0:16}"
+          echo "DEV_CERT_SHA256_PREFIX=$CERT_PREFIX" >> "$GITHUB_ENV"
+          echo "Verified dev APKs against persistent cert SHA-256 prefix: $CERT_PREFIX"
+
+      - name: Clean up temporary dev keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/dev-release.jks" "$RUNNER_TEMP/ProbeKey.java"
 
       - name: Publish rolling dev-YYYYMMDD-HHMM and refresh dev-latest pre-releases
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_dev != false)) && env.SKIP_DEV_RELEASE != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -224,10 +376,11 @@ jobs:
             --apk-dir build/dev-release \
             --out-notes build/dev-release/RELEASE_NOTES.md \
             --out-checksums build/dev-release/SHA256SUMS.txt \
-            --signed-mode debug \
+            --signed-mode "$SIGNED_MODE" \
             --channel dev \
             --build-created-at "$BUILD_CREATED_AT" \
-            --custom-notes "Rolling dev snapshot (${BETA_STAMP}) from main (${GITHUB_SHA::7})."
+            --cert-sha256-prefix "$DEV_CERT_SHA256_PREFIX" \
+            --custom-notes "Rolling dev snapshot (${DEV_VERSION_NAME}, versionCode ${DEV_VERSION_CODE}) from main (${GITHUB_SHA::7})."
 
           if gh release view "$DEV_TAG" >/dev/null 2>&1; then
             gh release upload "$DEV_TAG" \
@@ -261,10 +414,11 @@ jobs:
             --apk-dir build/dev-latest \
             --out-notes build/dev-latest/RELEASE_NOTES.md \
             --out-checksums build/dev-latest/SHA256SUMS.txt \
-            --signed-mode debug \
+            --signed-mode "$SIGNED_MODE" \
             --channel dev \
             --build-created-at "$BUILD_CREATED_AT" \
-            --custom-notes "Rolling dev-latest snapshot (${BETA_STAMP}) from main (${GITHUB_SHA::7})."
+            --cert-sha256-prefix "$DEV_CERT_SHA256_PREFIX" \
+            --custom-notes "Rolling dev-latest snapshot (${DEV_VERSION_NAME}, versionCode ${DEV_VERSION_CODE}) from main (${GITHUB_SHA::7})."
 
           if gh release view dev-latest >/dev/null 2>&1; then
             gh release upload dev-latest \
