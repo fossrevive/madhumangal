@@ -262,7 +262,8 @@ def build_release_notes(
         lines.extend([
             "## Rolling Dev Channel",
             "",
-            "- **Package ID:** `io.github.fossrevive.madhumangal.dev.<stamp>` (side-by-side snapshot from `main`).",
+            "- **Package ID:** `io.github.fossrevive.madhumangal.dev` (fixed dev package ID, installs side-by-side with Beta `.beta` and F-Droid normal builds).",
+            "- **In-Place Upgrades:** Signed with the persistent release key and monotonic `versionCode` for clean upgrades via `/dev/repo` or direct APK install.",
             "- Use the `arm64-v8a` APK for modern phones or `universal` for any Android device.",
             "",
         ])

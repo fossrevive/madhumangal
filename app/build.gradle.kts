@@ -151,11 +151,13 @@ android {
             dimension = "channel"
             applicationIdSuffix = if (betaStamp != null) ".dev.$betaStamp" else ".dev"
             val hasAlpha = defaultVersionName.contains("-alpha")
-            versionNameSuffix = when {
-                hasAlpha && betaStamp != null -> "-$betaStamp"
-                hasAlpha -> "-dev"
-                betaStamp != null -> "-alpha-$betaStamp"
-                else -> "-alpha"
+            if (versionNameOverride == null) {
+                versionNameSuffix = when {
+                    hasAlpha && betaStamp != null -> "-$betaStamp"
+                    hasAlpha -> "-dev"
+                    betaStamp != null -> "-alpha-$betaStamp"
+                    else -> "-alpha"
+                }
             }
             buildConfigField("boolean", "IS_DEV_FLAVOR", "true")
             buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"dev\"")
@@ -166,7 +168,7 @@ android {
                 signingConfig = if (hasReleaseSigning) {
                     signingConfigs.getByName("release")
                 } else {
-                    signingConfigs.getByName("debug")
+                    signingConfigs.getByName("beta")
                 }
             }
         }
