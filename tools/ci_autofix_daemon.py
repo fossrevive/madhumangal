@@ -72,6 +72,44 @@ def is_lock_active(lock_path: Path) -> bool:
     return True
 
 
+def _has_master_ops_process() -> bool:
+    """Timeout-safe check for a live master_ops process (psutil if available, else tasklist/CimInstance)."""
+    try:
+        import psutil  # type: ignore[import-not-found]
+        for proc in psutil.process_iter(["name", "cmdline"]):
+            try:
+                name = str(proc.info.get("name") or "").lower()
+                if "python" not in name and "agy" not in name:
+                    continue
+                cmdline = " ".join(str(x) for x in (proc.info.get("cmdline") or [])).lower()
+                if "master_ops" in cmdline:
+                    return True
+            except Exception:
+                continue
+        return False
+    except ImportError:
+        pass
+    except Exception:
+        return False
+
+    if os.name == "nt":
+        # Prefer fast tasklist check first (never hangs like deprecated wmic).
+        try:
+            proc = subprocess.run(
+                ["tasklist", "/V", "/FI", "IMAGENAME eq python.exe", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
+            if "master_ops" in (proc.stdout or "").lower():
+                return True
+        except (subprocess.TimeoutExpired, subprocess.SubprocessError, OSError):
+            return False
+    return False
+
+
 def is_master_ops_active(repo_root: Path) -> bool:
     shared_dir = repo_root / ".shared"
     for name in ("master_ops.lock", "agy.lock", "ci_autofix.lock"):
@@ -81,16 +119,7 @@ def is_master_ops_active(repo_root: Path) -> bool:
     if is_lock_active(master_lock):
         return True
     if os.name == "nt":
-        proc = subprocess.run(
-            ["wmic", "process", "where", "name='python.exe' or name='agy.exe'", "get", "CommandLine"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        lowered = proc.stdout.lower()
-        if "master_ops" in lowered:
-            return True
+        return _has_master_ops_process()
     return False
 
 

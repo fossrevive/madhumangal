@@ -183,6 +183,37 @@ class CiAutofixDaemonTests(unittest.TestCase):
                 {"fossrevive/madhumangal": "error:HTTPError:403:pipelinesghubeus23.actions.githubusercontent.com"},
             )
 
+    def test_is_master_ops_active_handles_subprocess_timeout_without_wmic(self) -> None:
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with (
+                mock.patch.object(daemon, "is_lock_active", return_value=False),
+                mock.patch.object(daemon.os, "name", "nt"),
+                mock.patch.dict(sys.modules, {"psutil": None}),
+                mock.patch.object(
+                    daemon.subprocess,
+                    "run",
+                    side_effect=subprocess.TimeoutExpired(cmd=["tasklist"], timeout=8),
+                ) as mock_run,
+            ):
+                self.assertFalse(daemon.is_master_ops_active(tmp_path))
+                called_argv = mock_run.call_args[0][0]
+                self.assertEqual(called_argv[0], "tasklist")
+                self.assertNotIn("wmic", [str(x).lower() for x in called_argv])
+
+    def test_is_master_ops_active_detects_master_ops_via_tasklist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_proc = mock.Mock(stdout='"python.exe","1234","Console","1","20,000 K","Running","user","0:00:01","master_ops"\n')
+            with (
+                mock.patch.object(daemon, "is_lock_active", return_value=False),
+                mock.patch.object(daemon.os, "name", "nt"),
+                mock.patch.dict(sys.modules, {"psutil": None}),
+                mock.patch.object(daemon.subprocess, "run", return_value=fake_proc),
+            ):
+                self.assertTrue(daemon.is_master_ops_active(tmp_path))
+
 
 if __name__ == "__main__":
     unittest.main()
