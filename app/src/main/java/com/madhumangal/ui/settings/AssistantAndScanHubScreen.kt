@@ -113,7 +113,7 @@ fun AssistantAndScanHubScreen(
     ) {
         SettingsOptionCard {
             Text("Default Digital Assistant (ASSIST)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary)
-            Text("Set Madhumangal as your system ASSIST app for long-press power or corner swipe.", fontSize = 11.sp, color = TextMuted)
+            Text("Set Madhumangal as your system ASSIST app for long-press power or corner swipe. For multi-assistant slot switching, use Madhu Assistant.", fontSize = 11.sp, color = TextMuted)
             Spacer(modifier = Modifier.height(6.dp))
             Button(
                 onClick = {

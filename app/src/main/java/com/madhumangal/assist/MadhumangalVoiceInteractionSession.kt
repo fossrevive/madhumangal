@@ -26,6 +26,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
+/**
+ * Lean `madhu-contract` voice interaction entry point (`io.github.fossrevive.madhumangal`).
+ * Multi-assistant slot switching and manager UI live exclusively in `madhu-assistant`
+ * (`io.github.fossrevive.assistant`), which drives Madhumangal via contract intents.
+ */
 class MadhumangalVoiceInteractionSession(
     context: Context
 ) : VoiceInteractionSession(context) {

@@ -287,7 +287,6 @@ internal class VoiceInteractionSessionOverlay(
                 addView(assistActionChip(context, "Screen Capture", density, onScreenCapture))
                 addView(assistActionChip(context, "Screen Record", density, onScreenRecord))
                 addView(assistActionChip(context, "Start Bubble", density, onStartBubble))
-                addView(assistActionChip(context, "Other Assist", density, onExternalAssist))
                 addView(assistActionChip(context, "Open App", density, onOpenApp))
                 addView(a11yBtn)
             }
