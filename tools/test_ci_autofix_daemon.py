@@ -185,11 +185,14 @@ class CiAutofixDaemonTests(unittest.TestCase):
 
     def test_is_master_ops_active_handles_subprocess_timeout_without_wmic(self) -> None:
         import subprocess
+        fake_os = mock.Mock(wraps=os)
+        fake_os.name = "nt"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             with (
                 mock.patch.object(daemon, "is_lock_active", return_value=False),
-                mock.patch.object(daemon.os, "name", "nt"),
+                mock.patch.object(daemon.Path, "home", return_value=tmp_path),
+                mock.patch.object(daemon, "os", fake_os),
                 mock.patch.dict(sys.modules, {"psutil": None}),
                 mock.patch.object(
                     daemon.subprocess,
@@ -203,12 +206,15 @@ class CiAutofixDaemonTests(unittest.TestCase):
                 self.assertNotIn("wmic", [str(x).lower() for x in called_argv])
 
     def test_is_master_ops_active_detects_master_ops_via_tasklist(self) -> None:
+        fake_os = mock.Mock(wraps=os)
+        fake_os.name = "nt"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             fake_proc = mock.Mock(stdout='"python.exe","1234","Console","1","20,000 K","Running","user","0:00:01","master_ops"\n')
             with (
                 mock.patch.object(daemon, "is_lock_active", return_value=False),
-                mock.patch.object(daemon.os, "name", "nt"),
+                mock.patch.object(daemon.Path, "home", return_value=tmp_path),
+                mock.patch.object(daemon, "os", fake_os),
                 mock.patch.dict(sys.modules, {"psutil": None}),
                 mock.patch.object(daemon.subprocess, "run", return_value=fake_proc),
             ):
